@@ -176,7 +176,7 @@ try {
 }
 $driftCacheAfter = @(Get-ChildItem -LiteralPath (Join-Path $work 'dist/installer-runtime') -Directory | Select-Object -ExpandProperty Name)
 if (@(Compare-Object $driftCacheBefore $driftCacheAfter).Count) { $failures.Add('Version or identity drift populated the local cache') }
-# R5: use a disposable one-script public checkout with no upstream.
+# R5: use a disposable multi-script public checkout with no upstream.
 $fixture = Join-Path $work 'source-fixture'
 New-Item -ItemType Directory -Path $fixture | Out-Null
 foreach ($folder in @('tools','installer','patch','patch_gdc')) {
@@ -188,10 +188,17 @@ $delta = Join-Path $patchDir 'network_manager.gd.patch'
 [IO.File]::WriteAllText($delta, 'synthetic patch', $utf8)
 [IO.File]::WriteAllText((Join-Path $fixture 'tools/build.ps1'), '# fixture', $utf8)
 [IO.File]::WriteAllLines((Join-Path $fixture '.gitignore'), [string[]]@('/dist/','/patch/','/patch_gdc/'), $utf8)
+# Two entries catch PowerShell 5.1 treating a JSON array as one pipeline item.
 $record = $first.sources[0]
-$indexRow = [ordered]@{path=$record.path;sha256=$record.sha256;patchSha256=(Get-FileHash -LiteralPath $delta).Hash}
-[IO.File]::WriteAllText((Join-Path $fixture 'patches/SOURCES.json'), (ConvertTo-Json -InputObject @($indexRow)), $utf8)
-[IO.File]::WriteAllText((Join-Path $fixture 'patch_gdc/compiled-sources.json'), (ConvertTo-Json -InputObject @($record)), $utf8)
+$second = [ordered]@{path='patch/modules/multiplayer/second.gd';sha256=$record.sha256;bytecodeSha256=$record.bytecodeSha256}
+Copy-Item -LiteralPath (Join-Path $fixture $record.path) -Destination (Join-Path $fixture $second.path)
+Copy-Item -LiteralPath (Join-Path $fixture 'patch_gdc/network_manager.gdc') -Destination (Join-Path $fixture 'patch_gdc/second.gdc')
+Copy-Item -LiteralPath $delta -Destination (Join-Path $patchDir 'second.gd.patch')
+$indexRows = foreach ($file in @($record, $second)) {
+    [ordered]@{path=$file.path;sha256=$file.sha256;patchSha256=(Get-FileHash -LiteralPath $delta).Hash}
+}
+[IO.File]::WriteAllText((Join-Path $fixture 'patches/SOURCES.json'), (ConvertTo-Json -InputObject $indexRows), $utf8)
+[IO.File]::WriteAllText((Join-Path $fixture 'patch_gdc/compiled-sources.json'), (ConvertTo-Json -InputObject @($record,$second)), $utf8)
 git -C $fixture init -q
 if ($LASTEXITCODE) { throw 'Cannot create temporary source fixture' }
 git -C $fixture -c core.autocrlf=false add -- .gitignore installer tools patches

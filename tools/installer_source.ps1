@@ -29,8 +29,9 @@ function Assert-InstallerSource([string]$Root, [string]$Expected, [object[]]$Rec
         & git -C $Root diff --quiet $RuntimeCommit $Expected -- installer .github/workflows/build-installer.yml
         if ($LASTEXITCODE) { throw 'Installer source differs from the signed build or its revision is unavailable.' }
     }
-    $expectedRows = @(Get-Content -LiteralPath (Join-Path $Root 'patches/SOURCES.json') -Encoding UTF8 -Raw | ConvertFrom-Json)
-    $compiled = @(Get-Content -LiteralPath (Join-Path $Root 'patch_gdc/compiled-sources.json') -Encoding UTF8 -Raw | ConvertFrom-Json)
+    # Windows PowerShell 5.1 emits the parsed JSON array as a single pipeline object.
+    $expectedRows = @((Get-Content -LiteralPath (Join-Path $Root 'patches/SOURCES.json') -Encoding UTF8 -Raw | ConvertFrom-Json))
+    $compiled = @((Get-Content -LiteralPath (Join-Path $Root 'patch_gdc/compiled-sources.json') -Encoding UTF8 -Raw | ConvertFrom-Json))
     $trackedPatches = @(& git -C $Root ls-files -- 'patches/*.gd.patch')
     if ($LASTEXITCODE -or !$Records.Count -or $Records.Count -ne $expectedRows.Count -or
         $Records.Count -ne $compiled.Count -or $Records.Count -ne $trackedPatches.Count) { throw 'Source file count mismatch.' }
