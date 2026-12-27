@@ -1,6 +1,6 @@
 # 1.8 开发预览 / Development preview
 
-当前开发身份为 `v2.1.2+overtime-1.8-dev`，尚未正式发布。稳定版下载仍为 1.7。查看[已验证场景与限制](VERIFICATION_1.8-dev.md)。
+本页存档的开发版本为 `v2.1.2+overtime-1.8-dev`。参见[正式版发行说明](RELEASE_1.8.md)。查看[已验证场景与限制](VERIFICATION_1.8-dev.md)。
 
 ## 当前已合入 1.8-dev 的主要改动（共 76 份脚本补丁 + 安装器 1.8.0）
 
@@ -22,7 +22,7 @@
 
 ---
 
-The current development build is `v2.1.2+overtime-1.8-dev`. Stable downloads remain on 1.7. See [test results and limitations](VERIFICATION_1.8-dev.md#english).
+The archived development build was `v2.1.2+overtime-1.8-dev`. See the [final release notes](RELEASE_1.8.md#english). See [test results and limitations](VERIFICATION_1.8-dev.md#english).
 
 ## Changes currently in 1.8-dev (76 script patches + installer 1.8.0)
 

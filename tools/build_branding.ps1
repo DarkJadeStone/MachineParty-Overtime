@@ -61,19 +61,19 @@ foreach ($lang in @('zh','en')) {
     if ($lang -eq 'zh') {
         $parts.Add((Vector-Text '人数翻倍，工位满员。' 'Microsoft YaHei' 47 74 302 '#F1F2E9' 860))
         $parts.Add((Vector-Text '免费 · 开源 · 需要正版游戏' 'Microsoft YaHei' 25 267 410 '#CBD2C7' 640))
-        $title = 'Machine Party Overtime 1.7 — 人数翻倍，工位满员。4 人扩展为 8 人，免费开源。'
+        $title = 'Machine Party Overtime 1.8 — 人数翻倍，工位满员。4 人扩展为 8 人，免费开源。'
     } else {
         $parts.Add((Vector-Text 'DOUBLE THE PLAYERS. FILL THE FLOOR.' 'Consolas' 33 74 313 '#F1F2E9' 900))
         $parts.Add((Vector-Text 'FREE / OPEN SOURCE / LEGITIMATE COPY REQUIRED' 'Consolas' 21 267 419 '#CBD2C7' 790))
-        $title = 'Machine Party Overtime 1.7 — Double the players. Fill the floor. Free and open source.'
+        $title = 'Machine Party Overtime 1.8 — Double the players. Fill the floor. Free and open source.'
     }
     $parts.Add((Vector-Text '4 → 8' 'Consolas' 47 72 395 '#4DFF6A' 162))
     $parts.Add('<path d="M240 407V451" stroke="#697C6E" stroke-width="2"/>')
     $parts.Add('<rect x="1434" y="62" width="108" height="49" fill="#111713" stroke="#748777"/>')
-    $parts.Add((Vector-Text 'V1.7' 'Consolas' 26 1457 68 '#E5B65B' 80))
+    $parts.Add((Vector-Text 'V1.8' 'Consolas' 26 1457 68 '#E5B65B' 80))
     $parts.Add('<rect y="513" width="1600" height="7" fill="#4DFF6A"/>')
     Write-Svg "overtime-banner-$lang.svg" 1600 520 $title ($parts -join "`n")
-    $label = if ($lang -eq 'zh') {'下载 1.7'} else {'DOWNLOAD 1.7'}
+    $label = if ($lang -eq 'zh') {'下载 1.8'} else {'DOWNLOAD 1.8'}
     $family = if ($lang -eq 'zh') {'Microsoft YaHei'} else {'Consolas'}
     $textX = if ($lang -eq 'zh') {72} else {53}
     $body = '<rect width="260" height="58" rx="3" fill="#4DFF6A"/><path d="M27 15V34M19 27L27 35L35 27M16 40H38" fill="none" stroke="#111713" stroke-width="2.5" stroke-linecap="square"/>'
@@ -88,7 +88,7 @@ $social.Add((Vector-Text 'OVERTIME' 'Impact' 157 55 153 '#F1F2E9' 1000))
 $social.Add((Vector-Text '人数翻倍，工位满员。' 'Microsoft YaHei' 48 64 349 '#F1F2E9' 950))
 $social.Add((Vector-Text '4 → 8' 'Consolas' 53 62 469 '#4DFF6A' 185))
 $social.Add((Vector-Text 'FREE & OPEN SOURCE' 'Consolas' 24 280 490 '#CBD2C7' 680))
-$social.Add((Vector-Text '1.7' 'Impact' 39 1133 477 '#E5B65B' 95))
+$social.Add((Vector-Text '1.8' 'Impact' 39 1133 477 '#E5B65B' 95))
 $social.Add('<rect y="630" width="1280" height="10" fill="#4DFF6A"/>')
-Write-Svg 'social-preview-1.7.svg' 1280 640 'Machine Party Overtime 1.7 — 人数翻倍，工位满员。' ($social -join "`n")
+Write-Svg 'social-preview-1.8.svg' 1280 640 'Machine Party Overtime 1.8 — 人数翻倍，工位满员。' ($social -join "`n")
 Write-Host "Vector branding prepared: $Out"

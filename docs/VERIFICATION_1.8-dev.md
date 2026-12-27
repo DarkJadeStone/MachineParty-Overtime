@@ -2,7 +2,7 @@
 
 [开发预览](PREVIEW_1.8.md) · [构建说明](BUILD.md) · [English](#english)
 
-2026-12-27 记录。游戏基线为 Steam v2.1.2，开发标识为 `overtime-1.8-dev`，安装器为 `1.8.0`，MPML 为 `1.8.0-dev`。当前稳定下载仍是 [1.7](https://github.com/DarkJadeStone/MachineParty-Overtime/releases/tag/v1.7)。
+2026-12-27 记录。游戏基线为 Steam v2.1.2，开发标识为 `overtime-1.8-dev`，安装器为 `1.8.0`，MPML 为 `1.8.0-dev`。本页保留开发时的结果，另见[正式版发行说明](RELEASE_1.8.md)。
 
 ### 本次修订的离线复核
 
@@ -36,7 +36,7 @@ powershell -NoProfile -File tools/test_installer_payload.ps1
 
 ## English
 
-This record covers the 2026-12-27 development build for Steam v2.1.2. Stable downloads still point to [1.7](https://github.com/DarkJadeStone/MachineParty-Overtime/releases/tag/v1.7). Use the same development build on every peer.
+This record covers the 2026-12-27 development build for Steam v2.1.2. See [final release notes](RELEASE_1.8.md#english). Use the same development build on every peer.
 
 - All 76 public patches reproduced the scripts used in isolated retail tests byte for byte. The installer and MPML script manifests matched.
 - Two players started DVD Roomba while a third finished joining after the briefing closed. The waiting player stayed out of the round and off the scoreboard. The waiting process logged zero runtime errors, down from 53.

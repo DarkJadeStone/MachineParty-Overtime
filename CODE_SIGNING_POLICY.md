@@ -2,7 +2,7 @@
 
 [中文说明](#中文说明)
 
-**Current status.** The 1.7 installers and current development builds are unsigned. The project plans to apply for the [SignPath Foundation program](https://signpath.org/terms.html). If approved, the following credit will apply to participating builds.
+**Current status.** The 1.7 and 1.8 installers are unsigned. The project plans to apply for the [SignPath Foundation program](https://signpath.org/terms.html). If approved, the following credit will apply to participating builds.
 
 > Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
 
@@ -46,7 +46,7 @@ Users can inspect the Authenticode signature in Windows File Properties (**Digit
 
 ## 中文说明
 
-1.7 安装器和当前开发构建均未签名。项目计划申请 [SignPath Foundation 开源签名计划](https://signpath.org/terms.html)。获批后仅对符合本政策的安装器申请签名。
+1.7 和 1.8 安装器均未签名。项目计划申请 [SignPath Foundation 开源签名计划](https://signpath.org/terms.html)。获批后仅对符合本政策的安装器申请签名。
 
 正式签名在发布前由维护者手动申请，并核对审核过的完整提交号。默认策略为测试，正式策略仅接受主分支或版本标签。推送、PR 和发布事件均不会自动申请签名。
 
