@@ -39,7 +39,7 @@ SHA256SUMS.txt
 ## 切回原版
 
 完全退出游戏，在启动器中选择「切回原版」，等待还原与校验完成。
-还原只依赖游戏目录中的记录，不要求外置补丁包仍在；但不要在 Mod 启用期间删除还原记录。
+请保留游戏目录中的 `overtime_restore.dat`。记录可核实且与当前 PCK 匹配时，通常可在缺少外置补丁包的情况下还原。仅有旧版整包备份时需要匹配的旧版补丁包。若写入中断且无法确认文件来源，请保留现有文件，使用对应版本安装器或通过 Steam 验证游戏文件。强制安装后还原的目标是安装前的输入包。
 
 Steam 更新游戏或验证文件可能覆盖 Mod。遇到不匹配的数据包时，先查看启动器提示；
 不要通过强制模式或管理员权限绕过版本错误。损坏的游戏文件可通过 Steam 验证恢复。
@@ -65,11 +65,14 @@ Steam 更新游戏或验证文件可能覆盖 Mod。遇到不匹配的数据包�
 其他 Mod 若修改同一脚本仍可能冲突；不能把“可以由加载器加载”理解成与任何 Mod 都兼容。
 两条路线使用同一套补丁与版本标签，但完整混合路线联网流程仍需实机确认。
 
-## 命令行
+## 命令行安装器（`-CLI.zip`，不是游戏内控制台）
 
-下载完整 `Machine-Party-Overtime-1.7-CLI.zip`，解压后可用：
+`-CLI.zip` 是给脚本或高级用户使用的**命令行安装器**（`overtime_install.exe`），**不是游戏内控制台**；它安装的补丁包 `overtime_payload.zip` 与窗口启动器版完全一致，进入游戏后的功能没有任何区别。普通玩家直接下主包即可。
+
+下载完整 `Machine-Party-Overtime-<版本>-CLI.zip`，解压后可用：
 
 ```powershell
+.\overtime_install.exe --help
 .\overtime_install.exe --verify-package
 .\overtime_install.exe --game "D:\Steam\steamapps\common\party project\Machine Party_Windows" --status --no-pause
 .\overtime_install.exe --game "D:\Steam\steamapps\common\party project\Machine Party_Windows" --uninstall --no-pause
@@ -95,9 +98,9 @@ For a legitimate Steam copy of **Machine Party v2.1.2**:
 3. Quit the game, run the launcher, check the game folder and enable or upgrade Overtime. Existing users do not need to uninstall first.
 4. Start through Steam. Every online player must show **`v2.1.2+overtime-1.7`**. Do not mix with 1.6, 1.7-dev, vanilla or forks.
 
-To restore vanilla, quit the game and choose **Switch to vanilla**. Keep the game's `overtime_restore.dat` while the Mod is enabled; restoration can work without the external payload. An upgrade failure may leave the restored original input rather than the old Mod; the launcher explains that outcome.
+To restore vanilla, quit the game and choose **Switch to vanilla**. Keep the game's `overtime_restore.dat` while the Mod is enabled; a valid matching record normally allows restoration without the external payload. A legacy full backup alone requires the matching older payload. If an interrupted write cannot be verified, keep the files and use the matching installer or Steam’s file verification. A forced install restores its original input, which may already have been modified. An upgrade failure may leave the restored original input rather than the old Mod; the launcher explains that outcome.
 
-The `-CLI.zip` provides the complete command-line package. The `-MPML.zip` requires a separately installed compatible API 2 loader and an original PCK. Extract its `overtime` folder into `mods`; never stack it with direct PCK patching. Mods replacing the same scripts may conflict.
+The `-CLI.zip` provides the **command-line installer** (`overtime_install.exe`, not an in-game console); it installs the exact same `overtime_payload.zip` as the GUI launcher. The `-MPML.zip` requires a separately installed compatible API 2 loader and an original PCK. Extract its `overtime` folder into `mods`; never stack it with direct PCK patching. Mods replacing the same scripts may conflict.
 
 Reconnect a controller with the same device ID, confirm, then release the button to resume. A changed ID requires rejoining in the lobby. Full sessions with physical controllers still need in-game acceptance.
 

@@ -1,0 +1,220 @@
+name: Build and Sign Installer
+
+on:
+  push:
+    paths:
+      - 'installer/**'
+      - 'tools/test_installer_payload.ps1'
+      - '.github/workflows/build-installer.yml'
+  pull_request:
+    paths:
+      - 'installer/**'
+      - 'tools/test_installer_payload.ps1'
+      - '.github/workflows/build-installer.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      submit_to_signpath:
+        description: 'Submit built executables to SignPath Foundation for Authenticode signing'
+        type: boolean
+        default: false
+      signing_policy_slug:
+        description: 'SignPath signing policy slug'
+        type: choice
+        default: 'release-signing'
+        options:
+          - 'release-signing'
+          - 'test-signing'
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build, Determinism Check & Tests
+    runs-on: windows-latest
+    outputs:
+      unsigned_artifact_id: ${{ steps.upload_unsigned.outputs.artifact-id }}
+      installer_version: ${{ steps.meta.outputs.installer_version }}
+      binary_version: ${{ steps.meta.outputs.binary_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Read installer version metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $code = Get-Content -LiteralPath 'installer/Installer.cs' -Raw -Encoding UTF8
+          $m = [regex]::Match($code, '(?m)^\s*public\s+const\s+string\s+ReleaseNum\s*=\s*"([^"]+)"')
+          if (-not $m.Success -or $m.Groups[1].Value -notmatch '\A([0-9]+\.[0-9]+)(?:\.([0-9]+))?(?:-[a-z0-9][a-z0-9.-]*)?\z') {
+            throw 'Missing or invalid ReleaseNum in installer/Installer.cs'
+          }
+          $patch = if ($Matches[2]) { $Matches[2] } else { '0' }
+          "installer_version=$($m.Groups[1].Value)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "binary_version=$($Matches[1]).$patch.0" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build deterministic Release binaries (double-build check)
+        shell: pwsh
+        env:
+          INSTALLER_VERSION: ${{ steps.meta.outputs.installer_version }}
+          BINARY_VERSION: ${{ steps.meta.outputs.binary_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stageA = Join-Path $env:RUNNER_TEMP 'overtime-build-a'
+          $stageB = Join-Path $env:RUNNER_TEMP 'overtime-build-b'
+          $files = @('Installer.cs','app.manifest','overtime.ico','OvertimeLauncher.csproj','OvertimeInstall.csproj','OvertimeInstaller.sln')
+          foreach ($dir in @($stageA, $stageB)) {
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            foreach ($f in $files) { Copy-Item -LiteralPath (Join-Path 'installer' $f) -Destination (Join-Path $dir $f) }
+            msbuild (Join-Path $dir 'OvertimeInstaller.sln') /nologo /v:minimal /t:Rebuild /p:Configuration=Release /p:Platform="Any CPU"
+            if ($LASTEXITCODE -ne 0) { throw "MSBuild failed in $dir" }
+          }
+
+          $outDir = Join-Path $PWD 'dist-ci/unsigned'
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          $pairs = @(
+            @{ Name = 'overtime_launcher.exe'; Rel = 'bin\Release\launcher\overtime_launcher.exe' },
+            @{ Name = 'overtime_install.exe';  Rel = 'bin\Release\cli\overtime_install.exe' }
+          )
+          $sums = @()
+          foreach ($p in $pairs) {
+            $pathA = Join-Path $stageA $p.Rel
+            $pathB = Join-Path $stageB $p.Rel
+            $hashA = (Get-FileHash -LiteralPath $pathA -Algorithm SHA256).Hash
+            $hashB = (Get-FileHash -LiteralPath $pathB -Algorithm SHA256).Hash
+            if ($hashA -ne $hashB) {
+              throw "Non-deterministic build for $($p.Name): $hashA vs $hashB"
+            }
+            $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($pathA)
+            $assembly = [Reflection.AssemblyName]::GetAssemblyName($pathA)
+            if ($version.ProductVersion -cne $env:INSTALLER_VERSION -or $version.FileVersion -cne $env:BINARY_VERSION -or
+                $assembly.Version.ToString() -cne $env:BINARY_VERSION -or $assembly.Name -ine [IO.Path]::GetFileNameWithoutExtension($p.Name) -or
+                $version.OriginalFilename -ine $p.Name -or $version.ProductName -cne 'Machine Party Overtime') {
+              throw "Runtime identity mismatch: $($p.Name)"
+            }
+            Copy-Item -LiteralPath $pathA -Destination (Join-Path $outDir $p.Name) -Force
+            $sums += "$hashA  $($p.Name)"
+            Write-Host "Deterministic $($p.Name): $hashA"
+          }
+          [IO.File]::WriteAllText((Join-Path $outDir 'SHA256SUMS.txt'), ($sums -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
+      - name: Run installer payload, GUI, and CLI help tests
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/test_installer_payload.ps1
+
+      - name: Upload unsigned installer executables for SignPath
+        id: upload_unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: overtime-installer-unsigned-${{ steps.meta.outputs.installer_version }}
+          path: |
+            dist-ci/unsigned/overtime_launcher.exe
+            dist-ci/unsigned/overtime_install.exe
+          if-no-files-found: error
+          retention-days: 30
+
+  sign-with-signpath:
+    name: Code Sign via SignPath Foundation
+    needs: build-and-test
+    if: >-
+      (github.event_name == 'release') ||
+      (github.event_name == 'workflow_dispatch' && inputs.submit_to_signpath == true)
+    runs-on: windows-latest
+    env:
+      SIGNING_POLICY: ${{ github.event_name == 'workflow_dispatch' && inputs.signing_policy_slug || 'release-signing' }}
+    steps:
+      - name: Check SignPath credentials and trusted certificate configuration
+        id: signing_config
+        shell: pwsh
+        env:
+          SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SP_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          SIGNPATH_SIGNER_THUMBPRINT: ${{ vars.SIGNPATH_SIGNER_THUMBPRINT }}
+          SIGNPATH_TEST_SIGNER_THUMBPRINT: ${{ vars.SIGNPATH_TEST_SIGNER_THUMBPRINT }}
+        run: |
+          # A missing test pin must never fall back to the production certificate.
+          $key = switch -CaseSensitive ($env:SIGNING_POLICY) {
+            'release-signing' { 'SIGNPATH_SIGNER_THUMBPRINT' }
+            'test-signing' { 'SIGNPATH_TEST_SIGNER_THUMBPRINT' }
+            default { throw 'Unknown signing policy' }
+          }
+          $pin = [Environment]::GetEnvironmentVariable($key)
+          if ($pin -cnotmatch '\A[0-9A-Fa-f]{40}\z') {
+            throw "Configure $key with the independently confirmed certificate thumbprint (40 hexadecimal characters)."
+          }
+          if ([string]::IsNullOrWhiteSpace($env:SP_TOKEN) -or [string]::IsNullOrWhiteSpace($env:SP_ORG)) {
+            throw 'SIGNPATH_API_TOKEN and SIGNPATH_ORGANIZATION_ID secrets must be configured after SignPath Foundation onboarding.'
+          }
+          "thumbprint=$pin" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Submit signing request to SignPath
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'machine-party-overtime' }}
+          signing-policy-slug: ${{ env.SIGNING_POLICY }}
+          github-artifact-id: ${{ needs.build-and-test.outputs.unsigned_artifact_id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 600
+          output-artifact-directory: dist-ci/signed
+
+      - name: Verify Authenticode signatures and write post-signing SHA256SUMS
+        shell: pwsh
+        env:
+          EXPECTED_SIGNER_THUMBPRINT: ${{ steps.signing_config.outputs.thumbprint }}
+          INSTALLER_VERSION: ${{ needs.build-and-test.outputs.installer_version }}
+          BINARY_VERSION: ${{ needs.build-and-test.outputs.binary_version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signedDir = Join-Path $PWD 'dist-ci/signed'
+          $verifiedDir = Join-Path $PWD 'dist-ci/verified'
+          New-Item -ItemType Directory -Path $verifiedDir | Out-Null
+          $items = @(Get-ChildItem -LiteralPath $signedDir -Force -Recurse)
+          foreach ($item in (@(Get-Item -LiteralPath $signedDir) + $items)) {
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.LinkType) { throw "Linked signing output: $($item.Name)" }
+          }
+          $sums = @()
+          foreach ($name in @('overtime_launcher.exe', 'overtime_install.exe')) {
+            $files = @($items | Where-Object { -not $_.PSIsContainer -and $_.Name -ieq $name })
+            if ($files.Count -ne 1) { throw "Expected exactly one signed executable: $name" }
+            $target = Join-Path $verifiedDir $name
+            Copy-Item -LiteralPath $files[0].FullName -Destination $target
+            $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($target)
+            $assembly = [Reflection.AssemblyName]::GetAssemblyName($target)
+            if ($version.ProductVersion -cne $env:INSTALLER_VERSION -or $version.FileVersion -cne $env:BINARY_VERSION -or
+                $assembly.Version.ToString() -cne $env:BINARY_VERSION -or $assembly.Name -ine [IO.Path]::GetFileNameWithoutExtension($name) -or
+                $version.OriginalFilename -ine $name -or $version.ProductName -cne 'Machine Party Overtime') {
+              throw "Signed runtime identity mismatch: $name"
+            }
+            $sig = Get-AuthenticodeSignature -LiteralPath $target
+            if ($sig.Status -ne 'Valid') {
+              throw "Invalid Authenticode signature on ${name}: $($sig.Status) ($($sig.StatusMessage))"
+            }
+            if ($env:EXPECTED_SIGNER_THUMBPRINT -cnotmatch '\A[0-9A-Fa-f]{40}\z' -or
+                -not [string]::Equals($sig.SignerCertificate.Thumbprint, $env:EXPECTED_SIGNER_THUMBPRINT, [StringComparison]::OrdinalIgnoreCase)) {
+              throw "Authenticode signer thumbprint mismatch: $name"
+            }
+            $hash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+            $sums += "$hash  $name"
+            Write-Host "Verified signed ${name}: $hash | Subject=$($sig.SignerCertificate.Subject)"
+          }
+          [IO.File]::WriteAllText((Join-Path $verifiedDir 'SHA256SUMS.txt'), ($sums -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+
+      - name: Upload signed installer runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: overtime-installer-signed-${{ needs.build-and-test.outputs.installer_version }}
+          path: |
+            dist-ci/verified/overtime_launcher.exe
+            dist-ci/verified/overtime_install.exe
+            dist-ci/verified/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 90

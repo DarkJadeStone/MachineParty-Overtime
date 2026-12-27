@@ -65,11 +65,24 @@ diff --git a/minigames/green_pea/components/coach_handler/green_pea_coach.gd b/m
  var is_first_newspaper_sound = true
  
  func _ready() -> void :
-@@ -73,7 +130,11 @@ func shoot_player(seat_position_to_shoot: int):
+@@ -49,6 +106,8 @@ func stop_reading_fakeout():
+ 	var tween1 = create_tween().set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
+ 	tween1.tween_property(anim_tree_coach, "parameters/reading blend/blend_amount", 0.7, 0.3)
+ 	await get_tree().create_timer(0.2, false).timeout
++	if not is_inside_tree():
++		return
+ 	var tween2 = create_tween().set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC)
+ 	tween2.tween_property(anim_tree_coach, "parameters/reading blend/blend_amount", 0, 0.3)
+ 	play_newspaper_sound()
+@@ -72,11 +131,19 @@ func shoot_player(seat_position_to_shoot: int):
+ 	anim_tree_coach.active = false
  	anim_coach.play("coach_deagle_ready_up", 0.5)
  	await get_tree().create_timer(1.1, false).timeout
- 
+-
 -	var anim_name = "coach_shoot_position_" + str(seat_position_to_shoot)
++	if not is_inside_tree():
++		return
++
 +	# [MP8] 全表只有 coach_shoot_position_0..3（probe47 列过），座位 4~7 得借同侧最近那个。
 +	# 映射由小游戏在 _mp8_map_animations() 里按实际坐标算好写进来，每个端各算一次。
 +	# ⚠️ 不借的话这里会去播一个**不存在的动画**：不会卡死（整段走的是固定 create_timer，
@@ -78,38 +91,86 @@ diff --git a/minigames/green_pea/components/coach_handler/green_pea_coach.gd b/m
  	anim_coach.play(anim_name, 0.2)
  	gun_shot_visuals(seat_position_to_shoot)
  	await get_tree().create_timer(4, false).timeout
-@@ -102,7 +163,13 @@ func gun_shot_visuals(seat_position_to_shoot: int):
- 			anim_gun_fire.play("shoot")
- 			shaker_camera.force_stop_shake()
- 			shaker_camera.play_shake()
++	if not is_inside_tree():
++		return
+ 
+ 	if multiplayer.is_server():
+ 		continue_eating_for_players()
+@@ -88,36 +155,63 @@ func shoot_player(seat_position_to_shoot: int):
+ 
+ func gun_shot_visuals(seat_position_to_shoot: int):
+ 	await get_tree().create_timer(0.93, false).timeout
++	if not is_inside_tree():
++		return
+ 	deagle_slide_back()
+ 	speaker_drone.stop()
+ 	speaker_shoot.play()
+ 
+ 	if multiplayer.is_server():
+-		for player in players:
+-			if player and player.player_seat_position == seat_position_to_shoot:
++		for player in players.duplicate():
++			if is_instance_valid(player) and not player.is_queued_for_deletion() and player.player_seat_position == seat_position_to_shoot:
+ 				player.execute_rpc.rpc()
+ 
+-	for player: GreenPeaPlayer in player_spawn_parent.get_children():
+-		if player.player_seat_position == seat_position_to_shoot:
+-			anim_gun_fire.play("shoot")
+-			shaker_camera.force_stop_shake()
+-			shaker_camera.play_shake()
 -			decals_by_seat_index[seat_position_to_shoot].visible = true
-+			# [MP8] 上界校验：原版这里是定长 4 项，座位 4~7 直接越界读（坑第 13 条）。
-+			# 小游戏那边会把它补到 8；万一补失败，这里宁可不显血也不要报错中断
-+			# —— 后面还有 `player.blood_decal_parent.visible = true` 要执行。
-+			if seat_position_to_shoot < decals_by_seat_index.size():
-+				var dec = decals_by_seat_index[seat_position_to_shoot]
-+				if dec != null:
-+					dec.visible = true
- 			player.blood_decal_parent.visible = true
+-			player.blood_decal_parent.visible = true
++	if is_instance_valid(player_spawn_parent):
++		for player: GreenPeaPlayer in player_spawn_parent.get_children():
++			if not is_instance_valid(player) or player.is_queued_for_deletion():
++				continue
++			if player.player_seat_position == seat_position_to_shoot:
++				anim_gun_fire.play("shoot")
++				shaker_camera.force_stop_shake()
++				shaker_camera.play_shake()
++				# [MP8] 上界校验：原版这里是定长 4 项，座位 4~7 直接越界读（坑第 13 条）。
++				# 小游戏那边会把它补到 8；万一补失败，这里宁可不显血也不要报错中断
++				# —— 后面还有 `player.blood_decal_parent.visible = true` 要执行。
++				if seat_position_to_shoot < decals_by_seat_index.size():
++					var dec = decals_by_seat_index[seat_position_to_shoot]
++					if dec != null and is_instance_valid(dec):
++						dec.visible = true
++				if is_instance_valid(player.blood_decal_parent):
++					player.blood_decal_parent.visible = true
  
  func pause_eating_for_players(position_being_shot: int):
-@@ -110,14 +177,17 @@ func pause_eating_for_players(position_being_shot: int):
- 		for player in players:
- 			if player and !player.is_dead && player.player_seat_position != position_being_shot:
+ 	if multiplayer.is_server():
+-		for player in players:
+-			if player and !player.is_dead && player.player_seat_position != position_being_shot:
++		for player in players.duplicate():
++			if not is_inside_tree():
++				return
++			if not is_instance_valid(player) or player.is_queued_for_deletion() or not player.is_inside_tree():
++				continue
++			if !player.is_dead && player.player_seat_position != position_being_shot:
  				player.pause_eating_rpc.rpc()
 -			await get_tree().create_timer(randf_range(0, 0.3)).timeout
 +			# [MP8] T55：原为 randf_range(0, 0.3)，见 _mp8_stagger 上的说明。
 +			# 暂停这条也要一起摊薄 —— 两个循环用同一份预算，抵消关系才不会被破坏。
 +			await get_tree().create_timer(_mp8_stagger()).timeout
++			if not is_inside_tree():
++				return
  
  func continue_eating_for_players():
  
  	if multiplayer.is_server():
- 		for player in players:
+-		for player in players:
++		for player in players.duplicate():
++			if not is_inside_tree():
++				return
++			if not is_instance_valid(player) or player.is_queued_for_deletion() or not player.is_inside_tree():
++				continue
  			player.continue_eating_rpc.rpc()
 -			await get_tree().create_timer(randf_range(0, 0.3)).timeout
 +			# [MP8] T55：原为 randf_range(0, 0.3)。这条是玩家真正报的那一处。
 +			await get_tree().create_timer(_mp8_stagger()).timeout
++			if not is_inside_tree():
++				return
  
  func deagle_slide_forward():
  	anim_deagle_slide.play("forward")

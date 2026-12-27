@@ -105,7 +105,7 @@ diff --git a/minigames/spine_breaker/components/device/spine_breaker_device.gd b
  
  var looping = false
  func footsteps_loop():
-@@ -190,16 +268,21 @@ func set_lights_rpc():
+@@ -190,29 +268,43 @@ func set_lights_rpc():
  
  @rpc("any_peer", "call_local", "reliable")
  func try_throw_rpc(
@@ -131,7 +131,20 @@ diff --git a/minigames/spine_breaker/components/device/spine_breaker_device.gd b
  	if kick and not can_kick:
  		return
  
-@@ -210,9 +293,9 @@ func try_throw_rpc(
++	if state_machine == null or state_machine.current_state == null:
++		return
++
+ 	if state_machine.current_state.name in [&"BreakSpine"]:
+ 		return
+ 
+-	var possible_thrower = get_node(thrower)
++	var possible_thrower = get_node_or_null(thrower)
++	if possible_thrower == null or not is_instance_valid(possible_thrower):
++		return
++
++	if not kick and (state_machine.current_state.name != &"Attached" or attached_to != possible_thrower):
++		return
++
  	possible_thrower.set_spine_breaker_rpc.rpc(false)
  
  	state_machine.transition_to(&"Thrown", {
@@ -144,7 +157,7 @@ diff --git a/minigames/spine_breaker/components/device/spine_breaker_device.gd b
  		"strength": _strength
  	})
  
-@@ -265,6 +348,77 @@ func attach_entered_rpc():
+@@ -265,6 +357,77 @@ func attach_entered_rpc():
  	set_collision_layer_value(1, false)
  	set_collision_mask_value(1, false)
  
@@ -222,7 +235,7 @@ diff --git a/minigames/spine_breaker/components/device/spine_breaker_device.gd b
  @rpc("any_peer", "call_local", "reliable")
  func spine_broken_exited_rpc():
  
-@@ -274,6 +428,43 @@ func spine_broken_exited_rpc():
+@@ -274,6 +437,43 @@ func spine_broken_exited_rpc():
  	visible = true
  
  

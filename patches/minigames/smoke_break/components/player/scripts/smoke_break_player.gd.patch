@@ -11,7 +11,42 @@ diff --git a/minigames/smoke_break/components/player/scripts/smoke_break_player.
  
  var camera_offset_parent: Node3D
  var default_camera_position: Vector3
-@@ -305,13 +308,19 @@ func set_player_presence_rpc(network_id: int):
+@@ -107,15 +110,7 @@ func _physics_process(delta: float) -> void :
+ 
+ 	if choke_timer <= 0.0 and cigarette_left <= 0.0 and drag_progress <= 0.0:
+ 
+-		var player_seat: int
+-		var counter = 0
+-		for player in manager.players_node_parent.get_children():
+-			if player == self:
+-				player_seat = counter
+-				break
+-			counter += 1
+-
+-		anim_handler.cigarette_finished.rpc(player_seat)
++		anim_handler.cigarette_finished.rpc(active_player_seat_index)
+ 		set_finished_rpc.rpc(true)
+ 		smoke_emitter.amount_ratio = 0.0
+ 		choke_emitter.amount_ratio = 0.0
+@@ -263,7 +258,7 @@ func set_active_rpc(_active: bool):
+ 		inhaling = false
+ 		exhaling = true
+ 		drag_audio.volume_linear = clamp(drag_progress * 2.0, 0.0, 1.0)
+-		anim_handler.start_exhaling_cigarette.rpc()
++		anim_handler.start_exhaling_cigarette()
+ 		cigarette_light_progress = 0.0
+ 		cigarette_light.light_energy = 0.0
+ 
+@@ -272,7 +267,7 @@ func set_active_rpc(_active: bool):
+ 
+ 		anim_handler.pan_back_fov()
+ 
+-	if player_presence.network_id == multiplayer.get_unique_id():
++	if player_presence != null and player_presence.network_id == multiplayer.get_unique_id():
+ 		player_name_label.visible = true
+ 
+ @rpc("any_peer", "call_local", "reliable")
+@@ -305,13 +300,19 @@ func set_player_presence_rpc(network_id: int):
  		handle_input = true
  
  @rpc("any_peer", "call_local", "reliable")

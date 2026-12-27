@@ -164,7 +164,7 @@ diff --git a/minigames/dvd_roomba/scripts/dvd_roomba.gd b/minigames/dvd_roomba/s
  func spawn_roomba():
  	var spawn_positions = roomba_spawn_parent_node.get_children()
  	var position = spawn_positions.pick_random()
-@@ -149,11 +295,24 @@ func check_game_end():
+@@ -149,18 +295,31 @@ func check_game_end():
  		player_scores[dead_players[i]] = i
  
  	for network_id in active_players.keys():
@@ -190,6 +190,15 @@ diff --git a/minigames/dvd_roomba/scripts/dvd_roomba.gd b/minigames/dvd_roomba/s
  	player_scores_finalized.emit(player_scores)
  
  	await get_tree().create_timer(2.0).timeout
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	mp8_set_sfx_linear_volume(0.0)
+ 
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ 
+ 
 @@ -191,6 +350,15 @@ func player_disconnected(_network_id: int):
  	remove_player_rpc.rpc(_network_id)
  	await get_tree().create_timer(1.0).timeout

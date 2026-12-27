@@ -1,0 +1,65 @@
+diff --git a/minigames/chisel_gauntlet_multiplayer/states/round_eliminate.gd b/minigames/chisel_gauntlet_multiplayer/states/round_eliminate.gd
+--- a/minigames/chisel_gauntlet_multiplayer/states/round_eliminate.gd
++++ b/minigames/chisel_gauntlet_multiplayer/states/round_eliminate.gd
+@@ -19,13 +19,21 @@ func enter(_msg: Dictionary = {}) -> void :
+ 
+ 	owner.shotgun_handler.deploy_rpc.rpc()
+ 	await owner.shotgun_handler.deployment_finished
++	if not is_inside_tree() or not is_instance_valid(owner) or bool(owner.get("_mp8_game_ended")):
++		return
+ 
+ 	var first_valid_position: int = -1
+ 	var sequential: bool = true
+ 	for i in owner.shotgun_check_order:
+ 		if players_by_position.has(i) and owner.active_players.has(players_by_position[i]):
+ 
+-			var player = owner.active_players[players_by_position[i]]
++			var pid: int = int(players_by_position[i])
++			var player = owner.active_players[pid]
++			if not is_instance_valid(player):
++				sequential = false
++				continue
++			if player.player_presence != null and is_instance_valid(player.player_presence):
++				pid = player.player_presence.network_id
+ 
+ 			if first_valid_position < 0:
+ 				first_valid_position = i
+@@ -35,20 +43,32 @@ func enter(_msg: Dictionary = {}) -> void :
+ 			sequential = true
+ 
+ 			await owner.shotgun_handler.rotation_finished
++			if not is_inside_tree() or not is_instance_valid(owner) or bool(owner.get("_mp8_game_ended")):
++				return
++			if not is_instance_valid(player) or not owner.active_players.has(pid):
++				sequential = false
++				continue
++
+ 			owner.shotgun_handler.verifiy_player_rpc.rpc(
+-				owner.eliminate_players.keys().has(player.player_presence.network_id), 
+-				player.player_presence.network_id
++				owner.eliminate_players.has(pid), 
++				pid
+ 			)
+ 
+ 			await owner.shotgun_handler.player_verification_finished
++			if not is_inside_tree() or not is_instance_valid(owner) or bool(owner.get("_mp8_game_ended")):
++				return
+ 
+ 		else:
+ 			sequential = false
+ 
+-	owner.shotgun_handler.set_to_standby_rpc.rpc(
+-		wrapf(owner.player_rotations[first_valid_position] + 360.0 - 45.0, 0.0, 360.0)
+-	)
+-	await owner.shotgun_handler.verification_finished
++	var standby_index: int = first_valid_position if first_valid_position >= 0 else 0
++	if standby_index < owner.player_rotations.size():
++		owner.shotgun_handler.set_to_standby_rpc.rpc(
++			wrapf(owner.player_rotations[standby_index] + 360.0 - 45.0, 0.0, 360.0)
++		)
++		await owner.shotgun_handler.verification_finished
++		if not is_inside_tree() or not is_instance_valid(owner) or bool(owner.get("_mp8_game_ended")):
++			return
+ 
+ 	for k in owner.eliminate_players.keys():
+ 		owner.active_players.erase(k)

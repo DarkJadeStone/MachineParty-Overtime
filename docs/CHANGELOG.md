@@ -2,17 +2,33 @@
 
 [返回首页](../README.md) · [English](../README.en.md)
 
-历史公告保留当时的版本、范围与验证状态，不代表 1.7 的安装方式或验证结论。各版下载文件以对应 Release 为准。
+历史公告保留当时的版本、范围与验证状态。各版下载文件以对应 Release 为准；以下开发内容尚未发布。
 
-## 未发布 — 本地大厅 8 人座位
+## 1.8-dev — 开发中 / Unreleased
+
+- 错过游戏说明的玩家会等到下次说明页再入场。修复等待玩家提前计分、大厅误超时、关卡消息发送给尚未加载的玩家，以及整场结束后仍有玩家排队的问题。
+- 修复列车竞速、残骸平台连续受击时的动作和碰撞恢复。凿刻考验的观战视角在松键、暂停和失焦时停止旋转。
+- 安装器核验还原记录后再写入，无法确认所属版本时保留现有文件。修正英文系统的中文命令行帮助。构建会检查两个程序的版本，签名模式还要求独立确认的证书指纹。
+
+- 开发联机标签为 `overtime-1.8-dev`，MPML 元数据为 `1.8.0-dev`；同房玩家必须使用相同开发版本，与正式 1.7 不互通。当前共 76 份脚本补丁。
+- **加载门禁与准备同步**：修复初次加载掉线重算、观战者占位导致小游戏加载卡死、说明页准备状态同步与 `Minigame._ready()` 首帧跨端 RPC 目标错误；合入下方 PR #4 的本地大厅八席排座修复。
+- **碎骨者投掷修复**：修复投掷后未等待计时器即解除碰撞例外引发的秒重附，补齐 120 ms 服务端宽限、单调令牌、贴墙射线刷新与 `Thrown` 状态目标重派保护。
+- **扫雷 / 雷区多人性能修复**：重构声呐每轮单次触发（隔离 8 人实测两轮 `ping_rpc` 6,832 → 16）、邻近/引爆 RPC 门禁与 20 Hz 节流（倒计时与闲置 RPC 960/s → 0）、停止远端无效物理步进、移除死亡音效嵌套广播，并修复血迹曲线空点越界错误。
+- **多关卡软锁与网络清扫**：集中修复餐桌礼仪、吸烟小憩、人工筛选、凿刻考验、猎鸭、内部暗手、切关清理与重开投票、电扶梯、残骸平台、叉车认证、枪械工厂与列车竞速中的掉线软锁、重复结算、嵌套 RPC 扇出、高频空转广播及烟雾粒子泄漏。
+- **桌面安装器 1.8.0 重构与签名准备**：迁至标准 `.NET Framework 4.7.2` MSBuild/Roslyn 确定性工程（`OvertimeInstaller.sln`），补齐 `overtime.ico` 图标并清理命令行帮助中残留的 `mp8_install.exe` 旧名；新增 GitHub Actions 公开构建/测试与 SignPath Foundation 签名流、`-RuntimeDir` / `-RequireSigned` 打包参数及 `CODE_SIGNING_POLICY.md`。
+- 完整进度与验证边界见 [1.8 开发预览](PREVIEW_1.8.md)；反馈玩家的真实 Steam 黑屏尚未复现，隔离测试不替代真实多机 Steam、物理手柄及开启 Defender 后的实机验收。
+
+> **English:** Development uses `overtime-1.8-dev` / MPML `1.8.0-dev` (76 script patches); every peer must match and it is incompatible with release 1.7. Included work: initial loading disconnect/participant gates, generational briefing readiness, `Minigame._ready()` RPC fix, PR #4 local 8-seat lobby, Spine Breaker throw reliability fix, Exploding Collar Race sonar/proximity RPC & physics performance overhaul, multi-minigame disconnect softlock and net/perf fixes across 12+ arenas, and desktop installer `1.8.0` modernization (deterministic MSBuild/Roslyn `.csproj`/`.sln`, icon, CLI help cleanup, `-RuntimeDir`/`-RequireSigned`, GitHub Actions CI, and SignPath Foundation `CODE_SIGNING_POLICY.md`). Real Steam multiplayer, physical controllers, and enabled-Defender download testing remain required before release; the reported Steam black screen has not been reproduced.
+
+### PR #4 维护基线 — 本地大厅 8 人座位
 
 - 本地大厅改用联机大厅的排法：原版 4 个座位不动，第 5–8 位复制第 1–4 位整排前移 (0.2, 0, 5.8)，椅子同样复制一排，摄像机拉远。
   原来 8 个模型被重新等距排开，但坐姿烘在各自的骨架里，结果人离开椅子，P1 进了左墙，P7、P8 在房间外。
 - 名牌改成三行（P 号与名字 / 设备 / 准备状态）；原来第二行的 `KEYBOARD  NOT READY` 会压进右边那张卡。
 - 房主卡的皇冠不再把整张卡往下顶，8 张卡的名字齐平。
-- 联机握手串仍是 `overtime-1.7`，与 1.7 玩家互通。
+- PR #4 本身未改联机握手串；合入 1.8-dev 后使用上方开发版本身份。
 
-> **English — unreleased: 8 seats in the local lobby.**
+> **English — PR #4 maintenance baseline: 8 seats in the local lobby.**
 >
 > - The local lobby now uses the online lobby's method. The 4 original seats stay as authored. Seats 5–8 are copies of
 >   seats 1–4 in a second row at (0.2, 0, 5.8), with a matching row of chairs, and the camera pulls back. Before, all 8
@@ -21,7 +37,7 @@
 > - Panel labels use three lines (seat and name / device / ready state). On two lines, `KEYBOARD  NOT READY` ran into
 >   the next panel's text.
 > - The host's crown no longer pushes that panel down, so all 8 names sit at one height.
-> - The handshake tag is still `overtime-1.7`, so it plays online with 1.7 players.
+> - PR #4 itself did not change the handshake tag. The 1.8 development tree uses the development identity above.
 
 ---
 

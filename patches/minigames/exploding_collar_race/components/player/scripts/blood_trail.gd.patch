@@ -1,0 +1,39 @@
+diff --git a/minigames/exploding_collar_race/components/player/scripts/blood_trail.gd b/minigames/exploding_collar_race/components/player/scripts/blood_trail.gd
+--- a/minigames/exploding_collar_race/components/player/scripts/blood_trail.gd
++++ b/minigames/exploding_collar_race/components/player/scripts/blood_trail.gd
+@@ -14,26 +14,33 @@ func _ready() -> void :
+ 
+ 	path.curve = Curve3D.new()
+ 	curve = path.curve
++	set_physics_process(active)
+ 
+ func set_active(_active: bool) -> void :
+ 
++	if curve == null:
++		active = false
++		set_physics_process(false)
++		return
++
+ 	if _active:
+ 		curve.clear_points()
+ 		curve.add_point(
+ 			parent_visuals.global_position - (Vector3.UP * 0.1), 
+ 		)
+ 
+-	else:
++	elif curve.point_count > 0:
+ 		curve.set_point_position(
+ 			curve.point_count - 1, 
+ 			curve.get_point_position(curve.point_count - 1) - (Vector3.UP * 0.1)
+ 		)
+ 
+ 	active = _active
++	set_physics_process(_active)
+ 
+ func _physics_process(_delta: float) -> void :
+ 
+-	if active:
++	if active and curve != null and curve.point_count > 0:
+ 
+ 		if curve.get_point_position(curve.point_count - 1).distance_to(parent_visuals.global_position) >= distance_threshold:
+ 			curve.add_point(

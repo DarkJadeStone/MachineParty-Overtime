@@ -112,6 +112,71 @@ static class GuiPayloadTests
             }
         }
         Console.WriteLine("PASS GUI missing-package guidance and language choices (EN/ZH)");
+        using (var form = new MainForm(new[] { "LEGACY_ONLY" }, "LEGACY_ONLY", delegate(string dir) {
+            return new Core.State {
+                GameDir = dir,
+                Kind = Core.Kind.Unknown,
+                HasLegacy = true,
+                HasRestore = false,
+                PayloadError = "Missing " + Core.PayloadName,
+                Note = "Cannot verify legacy backup without " + Core.PayloadName
+            };
+        })) {
+            ShowOffscreen(form);
+            PumpUntil(delegate { return Find(form, "launch-game").Enabled; }, "legacy-only missing payload detection");
+            Check(!Find(form, "toggle-install").Enabled, "GUI enabled toggle button for legacy-only backup when payload is missing");
+            Check(Find(form, "payload-info").Text.Contains(Core.PayloadName), "GUI missing payload banner absent for legacy-only state");
+            form.Close();
+        }
+        Console.WriteLine("PASS GUI disables legacy-only uninstall when payload is missing");
+        foreach (var badStatus in new[] { Core.RestoreState.Unreadable, Core.RestoreState.Mismatch }) {
+            using (var form = new MainForm(new[] { "BAD_RESTORE" }, "BAD_RESTORE", delegate(string dir) {
+                return new Core.State {
+                    GameDir = dir,
+                    Kind = Core.Kind.Unknown,
+                    HasRestore = true,
+                    RestoreStatus = badStatus,
+                    PayloadError = "Missing " + Core.PayloadName,
+                    Note = "Restore state: " + badStatus
+                };
+            })) {
+                ShowOffscreen(form);
+                PumpUntil(delegate { return Find(form, "launch-game").Enabled; }, "bad restore detection " + badStatus);
+                Check(!Find(form, "toggle-install").Enabled, "GUI enabled toggle button for " + badStatus + " restore record when payload is missing");
+                form.Close();
+            }
+        }
+        Console.WriteLine("PASS GUI disables uninstall for unreadable or mismatched restore records");
+        foreach (var kind in new[] { Core.Kind.OursInstalled, Core.Kind.OldVersion, Core.Kind.Unknown }) {
+            using (var form = new MainForm(new[] { "BAD_RESTORE" }, "BAD_RESTORE", delegate(string dir) {
+                return new Core.State {
+                    GameDir = dir, Kind = kind, HasRestore = true, RestoreStatus = Core.RestoreState.Mismatch,
+                    PayloadTag = "overtime-1.8-dev", PayloadCount = 1, Note = "Record does not match the PCK"
+                };
+            })) {
+                ShowOffscreen(form);
+                PumpUntil(delegate { return Find(form, "launch-game").Enabled; }, "mismatch with payload " + kind);
+                Check(!Find(form, "toggle-install").Enabled, "GUI enabled an unsafe action with a mismatched record and valid package: " + kind);
+                form.Close();
+            }
+        }
+        Console.WriteLine("PASS GUI respects failed restore validation with a valid package");
+        foreach (bool vanilla in new[] { false, true }) {
+            L.Zh = false;
+            using (var form = new MainForm(new[] { "VALID_RESTORE" }, "VALID_RESTORE", delegate(string dir) {
+                return new Core.State {
+                    GameDir = dir, Kind = Core.Kind.RestorableInstalled, HasRestore = true,
+                    RestoreStatus = Core.RestoreState.Valid, RestoresVanilla = vanilla, PayloadError = "Missing " + Core.PayloadName
+                };
+            })) {
+                ShowOffscreen(form);
+                PumpUntil(delegate { return Find(form, "launch-game").Enabled; }, "valid restore without payload");
+                var toggle = Find(form, "toggle-install");
+                Check(toggle.Enabled && toggle.Text == (vanilla ? "Switch to vanilla" : "Restore previous PCK"), "wrong action for verified baseline");
+                form.Close();
+            }
+        }
+        Console.WriteLine("PASS GUI distinguishes vanilla and custom pre-install baselines without a package");
         BackgroundDetection();
         return 0;
     }

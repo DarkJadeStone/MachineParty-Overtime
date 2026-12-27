@@ -84,7 +84,7 @@ foreach ($s in $sources) {
 }
 if ($missing.Count -gt 0 -or $compilerProcess.ExitCode -ne 0) {
     Write-Host "编译失败，缺少产物：$($missing -join ', ')" -ForegroundColor Red
-    ((Get-Content $cerr -Raw) -split "`r|`n") |
+    ((Get-Content -LiteralPath $cerr -Raw -Encoding UTF8) -split "`r|`n") |
         Where-Object { $_ -match "rror|ailed" } | Select-Object -First 20
     throw "编译失败"
 }

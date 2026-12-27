@@ -53,17 +53,24 @@ static class PayloadTests
     }
     static string MakeInstalledFixture()
     {
-        string dir = Path.Combine(root, "game-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        using (var fs = File.Create(Path.Combine(dir, Core.PckName))) using (var bw = new BinaryWriter(fs))
+        // Older installers wrote a complete v1 index pair, sometimes without the base hash.
+        string dir = MakeVanillaFixture(), path = Path.Combine(dir, Core.PckName);
+        long original = new FileInfo(path).Length;
+        Core.PckEntry entry;
+        using (var fs = File.OpenRead(path)) entry = Core.ReadIndex(fs).Entries["scripts/test.gdc"];
+        byte[] md5;
+        using (var hash = MD5.Create()) md5 = hash.ComputeHash(script);
+        using (var fs = File.OpenWrite(path)) using (var bw = new BinaryWriter(fs))
         {
-            bw.Write(0x43504447u); bw.Write(3u); bw.Write(4u); bw.Write(5u); bw.Write(2u);
-            bw.Write(0u); bw.Write(128UL); bw.Write(128UL); fs.Position = 128; bw.Write(0u); fs.SetLength(164);
+            fs.Position = original; bw.Write(script);
+            fs.Position = entry.FieldPos; bw.Write(original); bw.Write((long)script.Length); bw.Write(md5);
         }
         using (var fs = File.Create(Path.Combine(dir, Core.ResName))) using (var bw = new BinaryWriter(fs))
         {
-            bw.Write(0x3852504Du); bw.Write(1u); bw.Write(132L); bw.Write(164L);
-            bw.Write(""); bw.Write(Core.GameVersion); bw.Write("overtime-1.6"); bw.Write(0);
+            bw.Write(0x3852504Du); bw.Write(1u); bw.Write(original); bw.Write(original + script.Length);
+            bw.Write(""); bw.Write(Core.GameVersion); bw.Write("overtime-1.6"); bw.Write(1);
+            bw.Write("scripts/test.gdc"); bw.Write(entry.Offset); bw.Write(entry.Size); bw.Write(entry.Md5);
+            bw.Write(original); bw.Write((long)script.Length); bw.Write(md5);
         }
         return dir;
     }
@@ -93,6 +100,16 @@ static class PayloadTests
         }
         return dir;
     }
+    static void ExpectRecoveryRefusal(string dir, string label)
+    {
+        string pck = Path.Combine(dir, Core.PckName), res = Core.FindRes(dir);
+        string before = Core.Sha256(pck), fingerprint = Core.Sha256(res);
+        bool advertised = Core.Detect(dir).CanUninstall;
+        bool rejected = false;
+        try { Core.Uninstall(dir, delegate(string s) { }); } catch { rejected = true; }
+        Check(rejected && !advertised && Core.Sha256(pck) == before && File.Exists(res) && Core.Sha256(res) == fingerprint, label + " changed a file or was marked restorable");
+    }
+
     public static int Main()
     {
         root = AppDomain.CurrentDomain.BaseDirectory;
@@ -139,7 +156,7 @@ static class PayloadTests
         Test("missing package safe display", delegate { Check(Core.ModTag() != "mp8", "unknown tag is silently advertised as mp8"); });
         Test("uninstall without package", delegate {
             string dir = MakeInstalledFixture(); Core.Uninstall(dir, delegate(string s) { });
-            Check(new FileInfo(Path.Combine(dir, Core.PckName)).Length == 132, "restore did not complete");
+            Check(Core.Sha256(Path.Combine(dir, Core.PckName)) == Core.Sha256(Path.Combine(MakeVanillaFixture(), Core.PckName)), "restore did not complete");
             Check(!File.Exists(Path.Combine(dir, Core.ResName)), "restore record not removed");
         });
         Test("synthetic PCK install and missing-package uninstall roundtrip", delegate {
@@ -177,11 +194,12 @@ static class PayloadTests
             Check(Directory.GetFiles(dir, Core.ResName + "*").Length > 0, "failure evidence disappeared");
         });
         Test("verification detects changed payload bytes with intact index", delegate {
-            Zip(ValidManifest(), null); string dir = MakeVanillaFixture(); string pck = Path.Combine(dir, Core.PckName), hash = Core.Sha256(pck);
-            bool failed = false; try { Core.Install(dir, true, delegate(string s) {
-                if (s.StartsWith("[4/4]")) using (var fs = new FileStream(pck, FileMode.Open, FileAccess.ReadWrite)) { fs.Position = fs.Length - 1; fs.WriteByte(99); }
-            }); } catch { failed = true; }
-            Check(failed, "verification only checked the index, not installed bytes"); Check(Core.Sha256(pck) == hash, "corrupt payload was not rolled back");
+            Zip(ValidManifest(), null); string dir = MakeVanillaFixture(); string pck = Path.Combine(dir, Core.PckName);
+            Core.Install(dir, true, delegate(string s) { });
+            using (var fs = File.OpenWrite(pck)) { fs.Position = fs.Length - 1; fs.WriteByte(99); }
+            var st = Core.Detect(dir);
+            Check(st.Kind == Core.Kind.Unknown && !st.CanUninstall && st.RestoreStatus == Core.RestoreState.Mismatch, "verification only checked the index, not installed bytes");
+            ExpectRecoveryRefusal(dir, "changed complete payload");
         });
         Test("durable record recovers interrupted append without package", delegate {
             Zip(ValidManifest(), null); string dir = MakeVanillaFixture(); string pck = Path.Combine(dir, Core.PckName), hash = Core.Sha256(pck); long length = new FileInfo(pck).Length;
@@ -226,6 +244,248 @@ static class PayloadTests
             using (var fs = new FileStream(pck, FileMode.Open, FileAccess.Write)) { fs.Position = 128; fs.WriteByte(99); }
             string hash = Core.Sha256(pck); bool refused = false; try { Core.Uninstall(dir, delegate(string s) { }); } catch { refused = true; }
             Check(refused && Core.Sha256(pck) == hash && File.Exists(Path.Combine(dir,Core.ResName)), "mismatched base was modified or recovery evidence deleted");
+        });
+        Test("missing package with legacy backup only disables CanUninstall and explains requirement", delegate {
+            string dir = MakeVanillaFixture();
+            File.Copy(Path.Combine(dir, Core.PckName), Path.Combine(dir, Core.BakName));
+            var st = Core.Detect(dir);
+            Check(st.HasLegacy && !st.HasRestore && !st.CanUninstall, "legacy backup without payload must not advertise CanUninstall=true");
+            Check(st.Note.Contains(Core.PayloadName) && !st.Note.Contains("can still be used"), "Detect note still claims legacy backup can be used without payload: " + st.Note);
+            FileNotFoundException fnf = null;
+            try { Core.Uninstall(dir, delegate(string s) { }); } catch (FileNotFoundException ex) { fnf = ex; }
+            Check(fnf != null && fnf.Message.Contains(Core.PayloadName), "missing-payload legacy uninstall masked FileNotFoundException as mismatch");
+        });
+        Test("legacy backup mismatch rejected without --force and skipped cleanly with --force", delegate {
+            Zip(ValidManifest(), null); string dir = MakeVanillaFixture();
+            string pck = Path.Combine(dir, Core.PckName), bak = Path.Combine(dir, Core.BakName);
+            File.Copy(pck, bak);
+            string before = Core.Sha256(pck), bakBefore = Core.Sha256(bak);
+            string err = "";
+            try { Core.Install(dir, false, delegate(string s) { }); } catch (InvalidDataException ex) { err = ex.Message; }
+            Check(err.Contains("Cannot match the current PCK") && Core.Sha256(pck) == before, "non-force install with mismatched legacy backup was not rejected cleanly");
+            var log = new StringBuilder();
+            Core.Install(dir, true, delegate(string s) { log.AppendLine(s); });
+            Check(Core.Sha256(pck) != before && Core.Sha256(bak) == bakBefore, "--force install did not bypass unmatched legacy backup safely");
+            Check(!log.ToString().Contains("can be deleted"), "force install suggested deleting an unmatched backup");
+            File.Delete(ZipPath);
+            log.Clear();
+            Core.Uninstall(dir, delegate(string s) { log.AppendLine(s); });
+            Check(Core.Sha256(pck) == before, "post-force uninstall did not restore exact pre-install baseline");
+            Check(!log.ToString().Contains("Reverted to vanilla"), "force uninstall described a custom baseline as vanilla");
+        });
+        Test("F4 TOCTOU external PCK mutation during uninstall or upgrade preserves file and restore record", delegate {
+            foreach (bool upgrade in new[] { false, true }) {
+                Zip(ValidManifest(), null);
+                string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName), res = Path.Combine(dir, Core.ResName);
+                Core.Install(dir, true, delegate(string s) { });
+                long installedLen = new FileInfo(pck).Length;
+                string recordHash = Core.Sha256(res);
+                byte[] changed = File.ReadAllBytes(pck);
+                changed[96] ^= 1;
+                string changedHash = Hash(changed);
+                bool mutated = false;
+                Action<string> report = delegate(string s) {
+                    if (!mutated && (s.StartsWith("Restoring vanilla") || s.StartsWith("[1/4] Reverting"))) {
+                        File.WriteAllBytes(pck, changed);
+                        mutated = true;
+                    }
+                };
+                bool rejected = false;
+                try {
+                    if (upgrade) Core.Install(dir, false, report);
+                    else Core.Uninstall(dir, report);
+                } catch { rejected = true; }
+                Check(mutated && rejected, (upgrade ? "upgrade" : "uninstall") + " did not reject PCK modified before exclusive restore");
+                Check(new FileInfo(pck).Length == installedLen && Core.Sha256(pck) == changedHash, (upgrade ? "upgrade" : "uninstall") + " modified externally changed PCK");
+                Check(File.Exists(res) && Core.Sha256(res) == recordHash, (upgrade ? "upgrade" : "uninstall") + " changed restore record despite rejected restore");
+            }
+        });
+        Test("F4 valid payload does not hide a changed baseline or unreadable record", delegate {
+            Zip(ValidManifest(), null);
+            string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName), res = Path.Combine(dir, Core.ResName);
+            Core.Install(dir, true, delegate(string s) { });
+            var valid = Core.Detect(dir);
+            Check(valid.CanUninstall && valid.RestoreStatus == Core.RestoreState.Valid, "valid install is not restorable");
+            using (var fs = File.OpenWrite(pck)) { fs.Position = 96; fs.WriteByte(1); }
+            var changed = Core.Detect(dir);
+            Check(!changed.CanUninstall && changed.RestoreStatus == Core.RestoreState.Mismatch && changed.Note.Contains("does not match"), "same-length baseline change was marked restorable");
+            string before = Core.Sha256(pck), record = Core.Sha256(res);
+            bool rejected = false;
+            try { Core.Install(dir, true, delegate(string s) { }); } catch (InvalidDataException) { rejected = true; }
+            Check(rejected && Core.Sha256(pck) == before && Core.Sha256(res) == record, "--force replaced a mismatched restore record");
+            File.WriteAllText(res, "broken");
+            var broken = Core.Detect(dir);
+            Check(!broken.CanUninstall && broken.RestoreStatus == Core.RestoreState.Unreadable && broken.Note.Contains("unreadable"), "broken record was not reported");
+            File.Move(res, Path.Combine(dir, Core.BakName));
+            var legacy = Core.Detect(dir);
+            Check(!legacy.CanUninstall && legacy.Note.Contains("matching"), "unverified legacy backup was marked usable");
+        });
+        Test("F4 v1 records with a base hash reject changed bytes before truncation", delegate {
+            Zip(ValidManifest(), null);
+            string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName), res = Path.Combine(dir, Core.ResName);
+            Core.Install(dir, true, delegate(string s) { });
+            using (var fs = File.OpenWrite(res)) { fs.Position = 4; fs.WriteByte(1); } // v1 uses the same entry layout
+            using (var fs = File.OpenWrite(pck)) { fs.Position = 96; fs.WriteByte(1); }
+            string before = Core.Sha256(pck), record = Core.Sha256(res);
+            bool rejected = false;
+            try { Core.Uninstall(dir, delegate(string s) { }); } catch { rejected = true; }
+            Check(rejected && File.Exists(res) && Core.Sha256(res) == record && Core.Sha256(pck) == before, "v1 recovery changed a mismatched PCK or its record");
+        });
+        Test("F4 v1 without a fingerprint rejects corrupt original offsets and changed scripts", delegate {
+            foreach (bool badOffset in new[] { true, false }) {
+                string dir = MakeInstalledFixture();
+                using (var fs = File.OpenWrite(Path.Combine(dir, badOffset ? Core.ResName : Core.PckName))) {
+                    fs.Position = badOffset ? fs.Length - 64 + 1 : 128;
+                    fs.WriteByte(1);
+                }
+                ExpectRecoveryRefusal(dir, badOffset ? "out-of-bounds v1 offset" : "changed original script");
+            }
+        });
+        Test("F4 v2 rejects a replacement mod at the same index", delegate {
+            Zip(ValidManifest(), null);
+            string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName);
+            long original = new FileInfo(pck).Length;
+            Core.Install(dir, true, delegate(string s) { });
+            byte[] other = Encoding.UTF8.GetBytes("different mod");
+            using (var fs = File.Open(pck, FileMode.Open, FileAccess.ReadWrite))
+            using (var bw = new BinaryWriter(fs)) using (var md5 = MD5.Create()) {
+                var entry = Core.ReadIndex(fs).Entries["scripts/test.gdc"];
+                fs.Position = original; bw.Write(other); fs.SetLength(fs.Position);
+                fs.Position = entry.FieldPos; bw.Write(original); bw.Write((long)other.Length); bw.Write(md5.ComputeHash(other));
+            }
+            ExpectRecoveryRefusal(dir, "foreign index at recorded target");
+        });
+        Test("F4 v2 accepts interrupted index writes in either direction and rejects unrelated fields", delegate {
+            Zip(ValidManifest(), null);
+            foreach (int mode in new[] { 0, 1, 2, 3 }) {
+                string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName);
+                byte[] original = File.ReadAllBytes(pck);
+                Core.Install(dir, true, delegate(string s) { });
+                byte[] patched = File.ReadAllBytes(pck);
+                int field;
+                using (var fs = File.OpenRead(pck)) field = (int)Core.ReadIndex(fs).Entries["scripts/test.gdc"].FieldPos;
+                if (mode == 0) Array.Copy(original, field + 19, patched, field + 19, 13);
+                if (mode == 1) Array.Copy(original, field, patched, field, 19);
+                if (mode == 2) patched[field + 20] ^= 1;
+                if (mode == 3) Array.Copy(original, field, patched, field, 32);
+                File.WriteAllBytes(pck, patched);
+                if (mode == 2) ExpectRecoveryRefusal(dir, "unrelated index byte");
+                else {
+                    Core.Uninstall(dir, delegate(string s) { });
+                    Check(Core.Sha256(pck) == Hash(original), "interrupted index was not restored, mode " + mode);
+                }
+            }
+        });
+        Test("F4 partial append with original index requires a matching prefix", delegate {
+            foreach (int mode in new[] { 0, 1, 2 }) {
+                Zip(ValidManifest(), null);
+                string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName);
+                byte[] original = File.ReadAllBytes(pck);
+                Core.Install(dir, true, delegate(string s) { });
+                File.WriteAllBytes(pck, original);
+                using (var fs = new FileStream(pck, FileMode.Append, FileAccess.Write)) {
+                    fs.Write(script, 0, 12); fs.WriteByte(mode == 1 ? (byte)0 : script[12]);
+                }
+                if (mode == 2) File.Delete(ZipPath);
+                if (mode == 0) {
+                    Core.Uninstall(dir, delegate(string s) { });
+                    Check(Core.Sha256(pck) == Hash(original), "verified interrupted append was not restored");
+                }
+                else ExpectRecoveryRefusal(dir, "ambiguous partial append");
+            }
+        });
+        Test("F4 partial append with a completed index rejects a known prefix mismatch", delegate {
+            Zip(ValidManifest(), null);
+            string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName);
+            long original = new FileInfo(pck).Length;
+            Core.Install(dir, true, delegate(string s) { });
+            using (var fs = File.OpenWrite(pck)) {
+                fs.SetLength(original + 13);
+                fs.Position = original; fs.WriteByte(0);
+            }
+            ExpectRecoveryRefusal(dir, "partial script contradicts matching payload");
+        });
+        Test("F4 empty v1 records cannot truncate a matching-length PCK", delegate {
+            string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName), res = Path.Combine(dir, Core.ResName);
+            string before = Core.Sha256(pck);
+            using (var writer = new BinaryWriter(File.Create(res))) {
+                writer.Write(0x3852504Du); writer.Write(1u); writer.Write(40L); writer.Write(new FileInfo(pck).Length);
+                writer.Write(""); writer.Write(Core.GameVersion); writer.Write("overtime-1.6"); writer.Write(0);
+            }
+            bool rejected = false;
+            try { Core.Uninstall(dir, delegate(string s) { }); } catch { rejected = true; }
+            Check(rejected && Core.Sha256(pck) == before && File.Exists(res), "empty v1 record truncated a PCK");
+        });
+        Test("F4 a busy restore record stops both operations before changing the PCK", delegate {
+            Zip(ValidManifest(), null);
+            foreach (bool upgrade in new[] { false, true }) {
+                string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName), res = Path.Combine(dir, Core.ResName);
+                Core.Install(dir, true, delegate(string s) { });
+                string before = Core.Sha256(pck), record = Core.Sha256(res);
+                bool busy = false;
+                using (var reader = File.OpenRead(res)) {
+                    try {
+                        if (upgrade) Core.Install(dir, true, delegate(string s) { });
+                        else Core.Uninstall(dir, delegate(string s) { });
+                    } catch (IOException) { busy = true; }
+                }
+                Check(busy && Core.Sha256(pck) == before && Core.Sha256(res) == record, "busy record left the installation half restored");
+                Core.Uninstall(dir, delegate(string s) { });
+                Check(!File.Exists(res), "could not retry after closing the record");
+            }
+        });
+        Test("F4 restore callback cannot replace the record used for recovery", delegate {
+            Zip(ValidManifest(), null);
+            string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName), res = Path.Combine(dir, Core.ResName);
+            Core.Install(dir, true, delegate(string s) { });
+            string before = Core.Sha256(pck);
+            bool replaced = false, rejected = false;
+            try { Core.Uninstall(dir, delegate(string s) {
+                if (s.StartsWith("Restoring vanilla")) { File.WriteAllText(res, "changed"); replaced = true; }
+            }); } catch { rejected = true; }
+            Check(replaced && rejected && Core.Sha256(pck) == before && File.Exists(res) && File.ReadAllText(res) == "changed", "recovery used or deleted a replaced record");
+        });
+        Test("F4 cleanup preserves a conflicting restore record", delegate {
+            string path = Path.Combine(MakeVanillaFixture(), Core.ResName);
+            File.WriteAllText(path, "replacement");
+            string fingerprint = Core.Sha256(path);
+            bool rejected = false;
+            try {
+                typeof(Core).GetMethod("RetireRestore", BindingFlags.Static | BindingFlags.NonPublic)
+                    .Invoke(null, new object[] { path, Hash(Encoding.UTF8.GetBytes("original")) });
+            } catch (TargetInvocationException ex) { rejected = ex.InnerException is IOException; }
+            Check(rejected && File.Exists(path) && Core.Sha256(path) == fingerprint, "cleanup discarded the replacement");
+        });
+        Test("F4 exclusive PCK lock covers the verified baseline through patch verification", delegate {
+            Zip(ValidManifest(), null);
+            string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName);
+            string baseline = Core.Sha256(pck);
+            int blocked = 0;
+            Core.Install(dir, true, delegate(string s) {
+                if (s.StartsWith("[3/4]") || s.StartsWith("[4/4]")) {
+                    try { using (var writer = File.OpenWrite(pck)) { writer.Position = 96; writer.WriteByte(1); } }
+                    catch (IOException) { blocked++; }
+                }
+            });
+            Check(blocked == 2, "a writer could change the verified PCK during installation");
+            Core.Uninstall(dir, delegate(string s) { });
+            Check(Core.Sha256(pck) == baseline, "exclusive install roundtrip did not recover the original baseline");
+        });
+        Test("F4 Detect classifies valid, unreadable, and mismatched restore records distinctly", delegate {
+            Zip(ValidManifest(), null);
+            string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName), res = Path.Combine(dir, Core.ResName);
+            Core.Install(dir, true, delegate(string s) { });
+            File.Delete(ZipPath);
+            var stValid = Core.Detect(dir);
+            Check(stValid.RestoreStatus == Core.RestoreState.Valid && stValid.CanUninstall && stValid.Kind == Core.Kind.RestorableInstalled, "valid restore record was not classified as Valid");
+            byte[] savedRes = File.ReadAllBytes(res);
+            using (var fs = new FileStream(pck, FileMode.Open, FileAccess.Write)) { fs.Position = 96; fs.WriteByte(0x5A); }
+            var stMismatch = Core.Detect(dir);
+            Check(stMismatch.RestoreStatus == Core.RestoreState.Mismatch && !stMismatch.CanUninstall && stMismatch.Note.Contains("does not match"), "mismatched restore record was not classified as Mismatch: " + stMismatch.Note);
+            File.WriteAllText(res, "corrupt-record");
+            var stUnreadable = Core.Detect(dir);
+            Check(stUnreadable.RestoreStatus == Core.RestoreState.Unreadable && !stUnreadable.CanUninstall && stUnreadable.Note.Contains("unreadable"), "corrupt restore record was not classified as Unreadable: " + stUnreadable.Note);
+            File.WriteAllBytes(res, savedRes);
         });
         Console.WriteLine("RESULT failures=" + failures);
         return failures == 0 ? 0 : 1;

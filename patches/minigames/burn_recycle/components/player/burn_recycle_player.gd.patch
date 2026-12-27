@@ -13,10 +13,37 @@ diff --git a/minigames/burn_recycle/components/player/burn_recycle_player.gd b/m
  const visual_parent_rotations: Array[float] = [180.0, 270.0, 0.0, 90.0]
  
  var game_instance: BurnRecycleMinigame
-@@ -201,13 +206,16 @@ func setup_local_visuals():
+@@ -186,11 +191,22 @@ func setup_local_visuals():
+ 	var wall_copy = game_instance.client_side_wall_mesh.duplicate()
+ 	add_child(wall_copy)
+ 	wall_copy.top_level = true
+-	wall_copy.global_position = Vector3.ZERO
++
++	var step: float = 90.0
++	var push: float = 0.0
++	if game_instance != null:
++		if game_instance.mp8_seat_step > 0.0:
++			step = game_instance.mp8_seat_step
++		if game_instance.has_method("_mp8_push_for"):
++			push = game_instance._mp8_push_for(active_seat_index)
++		elif game_instance.mp8_ring_push > 0.0 and (active_seat_index % 2) == 1:
++			push = game_instance.mp8_ring_push
++	var seat_rad: float = deg_to_rad(step * float(active_seat_index))
++	wall_copy.global_position = Vector3(sin(seat_rad), 0.0, cos(seat_rad)) * push
+ 
+ 	wall_copy.visible = true
+ 	wall_copy.rotation_degrees = Vector3(
+-		0.0, 90.0 + (active_seat_index * 90.0), 0.0
++		0.0, fposmod(90.0 + (active_seat_index * step), 360.0), 0.0
+ 	)
+ 	for c in wall_copy.get_children():
+ 		if c is MeshInstance3D:
+@@ -201,13 +217,18 @@ func setup_local_visuals():
  
  func setup_clientside_visuals(_seat_counter: int):
  	await get_tree().create_timer(1, false).timeout
++	if not is_inside_tree() or not is_instance_valid(game_instance):
++		return
 +	# [MP8] 原版这里是 visual_parent_rotations[_seat_counter]（4 项，5~8 号越界）
  	game_instance.clientside_visuals_parent.rotation_degrees = Vector3(
 -		0.0, visual_parent_rotations[_seat_counter], 0.0
@@ -32,7 +59,7 @@ diff --git a/minigames/burn_recycle/components/player/burn_recycle_player.gd b/m
  	for i in game_instance.player_parent_node.get_children():
  		var pl: BurnRecyclePlayer = i
  		if pl.active_seat_index == index_to_enable_indicator_on:
-@@ -219,13 +227,26 @@ func setup_clientside_visuals(_seat_counter: int):
+@@ -219,13 +240,26 @@ func setup_clientside_visuals(_seat_counter: int):
  func set_active_belt(_seat_counter: int):
  	active_seat_index = _seat_counter
  	debug.text = "seat: " + str(_seat_counter)
@@ -60,7 +87,7 @@ diff --git a/minigames/burn_recycle/components/player/burn_recycle_player.gd b/m
  
  func play_lever_sound():
  	speaker_pull_lever.stream = sounds_lever.pick_random()
-@@ -240,29 +261,30 @@ func play_death_sound():
+@@ -240,29 +274,30 @@ func play_death_sound():
  	speaker_death.play()
  
  func look_at_seat(_seat_index: int):
@@ -113,7 +140,22 @@ diff --git a/minigames/burn_recycle/components/player/burn_recycle_player.gd b/m
  
  	anim_camera_movement.play("look " + direction)
  
-@@ -310,10 +332,15 @@ func move_items_visual():
+@@ -282,7 +317,7 @@ func move_items_data():
+ 
+ 
+ 		if i + 1 >= items.keys().size():
+-			erase_item_rpc.rpc(i)
++			erase_item_rpc(i)
+ 
+ 
+ 		else:
+@@ -305,15 +340,20 @@ func move_items_visual():
+ 			item_positions[i].global_position, conveyor_move_time
+ 		)
+ 		t.tween_callback( func():
+-			if item:
++			if is_instance_valid(item):
+ 				item.global_position = item_positions[i].global_position
  				item_tweens.erase(item)
  		)
  
@@ -130,7 +172,34 @@ diff --git a/minigames/burn_recycle/components/player/burn_recycle_player.gd b/m
  
  
  func update_score_screen():
-@@ -517,7 +544,13 @@ func set_eliminated_rpc():
+@@ -355,9 +395,16 @@ func add_item_rpc():
+ @rpc("any_peer", "call_local", "reliable")
+ func erase_item_rpc(_index: int):
+ 
++	if not items.has(_index):
++		return
+ 	var item = items[_index]
+ 	items[_index] = null
+-	if item:
++	if is_instance_valid(item):
++		if item_tweens.has(item):
++			var t: Tween = item_tweens[item]
++			if is_instance_valid(t):
++				t.kill()
++			item_tweens.erase(item)
+ 		item.free()
+ 
+ @rpc("any_peer", "call_local", "reliable")
+@@ -471,6 +518,8 @@ func clear_item_queue_rpc():
+ 		move_items_visual()
+ 
+ 		await get_tree().create_timer(conveyor_move_time).timeout
++		if not is_inside_tree():
++			return
+ 
+ 		has_items = false
+ 		for item in items.values():
+@@ -517,7 +566,13 @@ func set_eliminated_rpc():
  
  	ik_left.stop()
  	ik_right.stop()
@@ -145,7 +214,22 @@ diff --git a/minigames/burn_recycle/components/player/burn_recycle_player.gd b/m
  	anim_character.play("thrown on control panel death1")
  	hide_nametag()
  	shake_camera()
-@@ -559,15 +592,185 @@ func set_active_rpc(_active: bool):
+@@ -538,9 +593,12 @@ func trigger_achievement_rpc():
+ 
+ func shake_camera():
+ 	await get_tree().create_timer(0.9, false).timeout
++	if not is_inside_tree() or not is_instance_valid(game_instance):
++		return
+ 	for i in game_instance.player_parent_node.get_children():
+-		i.shaker_camera.force_stop_shake()
+-		i.shaker_camera.play_shake()
++		if is_instance_valid(i) and not i.is_queued_for_deletion():
++			i.shaker_camera.force_stop_shake()
++			i.shaker_camera.play_shake()
+ 
+ func hide_nametag():
+ 	var t = create_tween()
+@@ -559,15 +617,185 @@ func set_active_rpc(_active: bool):
  	active = _active
  
  @rpc("any_peer", "call_local", "reliable")
@@ -332,7 +416,7 @@ diff --git a/minigames/burn_recycle/components/player/burn_recycle_player.gd b/m
  @rpc("any_peer", "call_local", "reliable")
  func set_random_type_array_rpc(_random_types_byte_array: PackedByteArray):
  
-@@ -623,3 +826,100 @@ func set_player_presence(_network_id: int, seat_counter: int):
+@@ -623,3 +851,100 @@ func set_player_presence(_network_id: int, seat_counter: int):
  
  		set_process(false)
  		indicator.visible = false

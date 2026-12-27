@@ -96,13 +96,14 @@ try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $zip = [IO.Compression.ZipFile]::OpenRead($finalZip)
         try {
-            $files = @($zip.Entries | Where-Object { -not $_.FullName.EndsWith('/') })
+            $files = @($zip.Entries | Where-Object { -not $_.FullName.EndsWith('/') -and -not $_.FullName.EndsWith('\') })
             $expected = @('main.gd','mod.json','vanilla_md5.json','overtime_overlay.zip','BUILDINFO.json')
-            if ($files.Count -ne $expected.Count -or @($files.FullName | Select-Object -Unique).Count -ne $expected.Count) { throw 'Unowned sibling MPML archive' }
+            if ($files.Count -ne $expected.Count -or @($files | ForEach-Object { $_.FullName.Replace('\', '/') } | Select-Object -Unique).Count -ne $expected.Count) { throw 'Unowned sibling MPML archive' }
             foreach ($entry in $files) {
-                $name = $entry.FullName -replace '^overtime/', ''
+                $entryPath = $entry.FullName.Replace('\', '/')
+                $name = $entryPath -replace '^overtime/', ''
                 $local = Join-Path $Out $name
-                if (-not $entry.FullName.StartsWith('overtime/') -or $name -notin $expected -or -not (Test-Path -LiteralPath $local -PathType Leaf)) { throw 'Unowned sibling MPML archive' }
+                if (-not $entryPath.StartsWith('overtime/') -or $name -notin $expected -or -not (Test-Path -LiteralPath $local -PathType Leaf)) { throw 'Unowned sibling MPML archive' }
                 $sha = [Security.Cryptography.SHA256]::Create()
                 $stream = $entry.Open()
                 try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') } finally { $stream.Dispose(); $sha.Dispose() }

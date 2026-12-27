@@ -51,7 +51,18 @@ diff --git a/minigames/disco_dodge/scrips/disco_dodge.gd b/minigames/disco_dodge
  	if multiplayer.is_server():
  
  		multiplayer_synchronizer.set_multiplayer_authority(multiplayer.get_unique_id())
-@@ -156,6 +196,99 @@ func spawn_players():
+@@ -108,7 +148,9 @@ func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}
+ func cleanup():
+ 
+ 	if is_multiplayer_authority():
+-		multiplayer_synchronizer.free()
++		if is_instance_valid(multiplayer_synchronizer):
++			multiplayer_synchronizer.free()
++			multiplayer_synchronizer = null
+ 		queue_free()
+ 
+ func fade_in_ambience():
+@@ -156,6 +198,99 @@ func spawn_players():
  
  		counter += 1
  
@@ -151,7 +162,7 @@ diff --git a/minigames/disco_dodge/scrips/disco_dodge.gd b/minigames/disco_dodge
  func spawn_tiles():
  
  	var start_columns: float = - (tile_columns * 0.5) * tile_size + (tile_size * 0.5)
-@@ -300,8 +433,52 @@ func calculate_score():
+@@ -300,14 +435,58 @@ func calculate_score():
  
  		break
  
@@ -204,3 +215,11 @@ diff --git a/minigames/disco_dodge/scrips/disco_dodge.gd b/minigames/disco_dodge
  func finish_game():
  
  	await get_tree().create_timer(2.0).timeout
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	mp8_set_sfx_linear_volume(0.0)
+ 	state_machine.transition_to_rpc.rpc(&"Finish")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ 
+ 

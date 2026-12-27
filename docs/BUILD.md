@@ -1,4 +1,4 @@
-# 自己编译 Overtime 1.7
+# 自己编译 Overtime
 
 公开仓库只提供相对正版 v2.1.2 脚本的差异补丁。先从自己的正版副本恢复原始脚本，
 再应用补丁；公开树生成时会验证每个补丁都能重建出与开发工作区逐字节相同的文件。
@@ -11,9 +11,9 @@
   `326CC3988D3AC554D1F288BED89B1F89D450F78EC9D4470F88558975753DFA8E`。
 - GDRE Tools v2.6.4，完整解压到 `tools/gdre/`，保留 `gdre_tools.exe`、`gdre_tools.pck`
   及随包 DLL，不能只复制 exe。不同反编译器版本可能产生不同源码。
-- .NET Framework 4 编译器，构建脚本使用
-  `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`，
-  并引用系统的 IO.Compression、WinForms 等程序集。
+- 安装器编译器（二选一）：
+  - **推荐（默认）**：Visual Studio / Build Tools 附带的现代 `MSBuild.exe`（Roslyn）与 `.NET Framework 4.7.2` Targeting Pack，编译标准工程 `installer/OvertimeInstaller.sln`（启用 `<Deterministic>true</Deterministic>`，跨目录逐字节确定性一致）；
+  - **兜底**：若本机未装 MSBuild / 4.7.2 Targeting Pack，`tools/build_installer.ps1` 自动回退至 Windows 自带的 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`。
 - Godot 编辑器版用于解析探针及 MPML 打包。本机验证版本为 4.7.2；
   游戏补丁字节码仍由 GDRE 以 **4.5.2** 格式生成。
 
@@ -41,13 +41,22 @@ powershell -File tools\build_installer.ps1
 | Machine-Party-Overtime-<版本>.zip | 玩家包：窗口程序、补丁包、说明和校验记录 |
 | Machine-Party-Overtime-<版本>-CLI.zip | 对应命令行包 |
 
-程序不再嵌入 Mod 版本与字节码。缓存键包含源码、manifest、编译器、显式引用程序集和实际编译参数。
+程序不再嵌入 Mod 版本与字节码。缓存键包含编译模式（`msbuild-roslyn` / `netfx4-csc`）、源码、工程文件、图标、manifest、编译器、引用程序集和实际编译参数。
 构建从暂存快照编译；检查输入未变化、补丁包已验证后，才原子发布缓存目录。
-缓存完整时，仅补丁变化会复用相同的程序文件。清空缓存或换机器后，旧版 csc 重编的 exe
-不保证逐字节相同；不能把本地缓存复用称为跨机器可重复构建。
-正式发行应保存一份经过核验、签名和时间戳处理的程序产物，后续 Mod 更新复用那份产物。
-当前开发候选尚未签名，也没有完成上述正式发行流程。
-`-ForceRebuild` 跳过缓存读取，但不替换已有的有效缓存；其新编 exe 的哈希可能不同。
+现代 MSBuild/Roslyn 模式已开启 `<Deterministic>true</Deterministic>` 与路径映射；若回退至旧版 `csc.exe`，跨机器重编仍不保证逐字节相同。
+公开仓库提供 [Windows 构建工作流](../.github/workflows/build-installer.yml)。涉及安装器的推送会运行两次独立编译并比较输出，随后运行安装器测试。常规推送不提交签名申请。签名另需配置和审批，详见[代码签名政策](../CODE_SIGNING_POLICY.md)。
+正式发行可传入预构建/已签名的安装器目录，直接复用同一份经过签名与时间戳处理的 exe 并重算签名后校验和：
+
+```powershell
+powershell -File tools\build_installer.ps1 -RuntimeDir "<已签名exe目录>" -RequireSigned -ExpectedSignerThumbprint $env:SIGNPATH_SIGNER_THUMBPRINT
+powershell -File tools\test_installer_distribution.ps1 -Directory "<候选目录>" -RequireSigned -ExpectedSignerThumbprint $env:SIGNPATH_SIGNER_THUMBPRINT
+```
+
+本地编译和指定 `-RuntimeDir` 都会核对两个程序的产品名、原始文件名、程序集名及产品、文件和程序集版本。外部目录中的 `SHA256SUMS.txt` 必须为普通文件，每个程序各有一条匹配记录。
+`-RequireSigned` 要求保留同一份 CI 签名产物中的两个 exe 和签名后的 `SHA256SUMS.txt`，并检查两个程序的 Authenticode 签名均为 `Valid`。校验和用于检查文件配对，签名另行验证。
+请提前将独立确认的正式签名证书指纹放到本机环境变量 `SIGNPATH_SIGNER_THUMBPRINT`，格式为 40 个十六进制字符。构建和发行复核使用同一预期指纹，可追加 `-ExpectedSignerSubject` 匹配完整主体。不要从待验包中读取预期指纹。证书轮换后须重新确认。
+公开的 `BUILDINFO.json` 通过 `allExecutablesSigned` 表示两个签名是否有效，通过 `signerVerified` 表示是否核对了指定签名者。包含本机路径的系统诊断仅在本地详细日志中显示。本地未签名构建标为 `allExecutablesSigned: false`。
+`-ForceRebuild` 跳过本地缓存读取，但不替换已有的有效缓存。
 `-Out` 必须为空目录或匹配本版本的候选目录；遇到无关文件、链接目录或候选哈希不符会拒绝覆盖。
 
 补丁 ZIP 的条目顺序和时间固定。清单记录每个资源路径、大小及 SHA-256。

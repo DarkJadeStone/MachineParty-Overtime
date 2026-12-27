@@ -1,7 +1,18 @@
 diff --git a/scripts/scenes/game/states/minigame_cutscene_transition_state.gd b/scripts/scenes/game/states/minigame_cutscene_transition_state.gd
 --- a/scripts/scenes/game/states/minigame_cutscene_transition_state.gd
 +++ b/scripts/scenes/game/states/minigame_cutscene_transition_state.gd
-@@ -27,10 +27,13 @@ func enter(_msg: Dictionary = {}) -> void :
+@@ -18,7 +18,9 @@ func enter(_msg: Dictionary = {}) -> void :
+ 	intermission_manager.screen_score.hide_score_screen(false)
+ 	await get_tree().create_timer(1.0).timeout
+ 
+-	intermission_manager.reset_environment_rpc.rpc()
++	# Each client already entered this transition. Only the host broadcasts
++	# the final reset below, through the admitted intermission branch.
++	intermission_manager.reset_environment_rpc()
+ 	intermission_manager.set_intermission_viewport_screen(false)
+ 	await get_tree().create_timer(1.0).timeout
+ 
+@@ -27,10 +29,13 @@ func enter(_msg: Dictionary = {}) -> void :
  		intermission_manager.reset_environment_rpc.rpc()
  
  		owner.session_next_minigame_index = 0

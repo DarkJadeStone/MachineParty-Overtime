@@ -1,4 +1,4 @@
-param([string]$Out = '')
+﻿param([string]$Out = '')
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot

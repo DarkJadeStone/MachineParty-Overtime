@@ -345,7 +345,7 @@ diff --git a/minigames/green_pea/scripts/green_pea.gd b/minigames/green_pea/scri
  func initialize_debug_specifics():
  	super.initialize_debug_specifics()
  
-@@ -127,6 +454,7 @@ func check_game_end():
+@@ -127,13 +454,16 @@ func check_game_end():
  
  	finished = true
  
@@ -353,8 +353,35 @@ diff --git a/minigames/green_pea/scripts/green_pea.gd b/minigames/green_pea/scri
  	player_scores_finalized.emit(player_scores)
  
  	await get_tree().create_timer(3.0).timeout
-@@ -162,6 +490,14 @@ func player_disconnected(_network_id: int):
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	if not is_inside_tree():
++		return
++	mp8_set_sfx_linear_volume(0.0)
+ 
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ 
+ 
+@@ -144,7 +474,10 @@ func remove_player_rpc(_network_id: int):
+ 
+ 	if player_instance:
+ 		players.erase(player_instance)
+-		player_characters[_network_id].queue_free()
++		if coach_handler != null and coach_handler.coach != null:
++			coach_handler.coach.players.erase(player_instance)
++		if is_instance_valid(player_instance):
++			player_instance.queue_free()
+ 		player_characters.erase(_network_id)
+ 
+ 	active_players.erase(_network_id)
+@@ -160,24 +493,32 @@ func player_disconnected(_network_id: int):
+ 	remove_player_rpc.rpc(_network_id)
+ 
  	await get_tree().create_timer(1.0).timeout
++	if not is_inside_tree():
++		return
  
  	if multiplayer.is_server():
 +
@@ -368,7 +395,9 @@ diff --git a/minigames/green_pea/scripts/green_pea.gd b/minigames/green_pea/scri
  		check_game_end()
  
  func _on_player_finished(_network_id: int):
-@@ -170,14 +506,12 @@ func _on_player_finished(_network_id: int):
+ 
+-	if player_characters.has(_network_id):
++	if player_characters.has(_network_id) and is_instance_valid(player_characters[_network_id]):
  		if ach_active:
  			player_characters[_network_id].trigger_achievement_rpc.rpc()
  
@@ -386,7 +415,7 @@ diff --git a/minigames/green_pea/scripts/green_pea.gd b/minigames/green_pea/scri
  	if not finished_players.has(_network_id):
  		finished_players.append(_network_id)
  
-@@ -187,14 +521,18 @@ func _on_player_died(_network_id: int):
+@@ -187,14 +528,18 @@ func _on_player_died(_network_id: int):
  
  	if active_players.has(_network_id):
  		active_players.erase(_network_id)
@@ -406,3 +435,13 @@ diff --git a/minigames/green_pea/scripts/green_pea.gd b/minigames/green_pea/scri
  
  func _on_countdown_tick(time_left: int):
  	super._on_countdown_tick(time_left)
+@@ -208,7 +553,8 @@ func _on_countdown_expired():
+ 	coach_handler.activate()
+ 
+ 	for player in player_characters.values():
+-		player.set_active_rpc.rpc(true)
++		if is_instance_valid(player) and not player.is_queued_for_deletion():
++			player.set_active_rpc.rpc(true)
+ 
+ 	ach_timer = ach_duration
+ 	ach_active = true

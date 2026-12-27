@@ -1,0 +1,82 @@
+diff --git a/minigames/forklift_certified/components/vehicle/scripts/forklift_certified_vehicle.gd b/minigames/forklift_certified/components/vehicle/scripts/forklift_certified_vehicle.gd
+--- a/minigames/forklift_certified/components/vehicle/scripts/forklift_certified_vehicle.gd
++++ b/minigames/forklift_certified/components/vehicle/scripts/forklift_certified_vehicle.gd
+@@ -80,6 +80,10 @@ var delivery_area: ForkilftCertifiedDeliveryArea
+ 
+ var playing_impact_sound = false
+ 
++const MP8_PUSH_RPC_COOLDOWN: float = 0.18
++const MP8_PUSH_MIN_SPEED: float = 0.5
++var _mp8_push_cooldowns: Dictionary = {}
++
+ 
+ 
+ var ach_active: bool = true
+@@ -240,6 +244,14 @@ func place_item():
+ 
+ func _physics_process(delta: float) -> void :
+ 
++	if not _mp8_push_cooldowns.is_empty():
++		for target_id in _mp8_push_cooldowns.keys():
++			var rem: float = float(_mp8_push_cooldowns[target_id]) - delta
++			if rem <= 0.0:
++				_mp8_push_cooldowns.erase(target_id)
++			else:
++				_mp8_push_cooldowns[target_id] = rem
++
+ 	var horizontal_velocity: Vector3 = velocity
+ 	horizontal_velocity.y = 0.0
+ 	var velocity_ratio: float = velocity.length() / speed
+@@ -306,10 +318,18 @@ func _physics_process(delta: float) -> void :
+ 
+ 	for i in get_slide_collision_count():
+ 		var collision = get_slide_collision(i)
+-		if collision.get_collider() is ForkliftCertifiedVehicle:
+-			collision.get_collider().push_rpc.rpc(horizontal_velocity)
+-			velocity = Vector3.ZERO
+-			push_velocity = - horizontal_velocity.normalized()
++		var collider = collision.get_collider()
++		if collider is ForkliftCertifiedVehicle:
++			var other_vel: Vector3 = collider.velocity
++			other_vel.y = 0.0
++			var own_speed: float = horizontal_velocity.length()
++			var rel_speed: float = (horizontal_velocity - other_vel).length()
++			var target_id: int = collider.get_instance_id()
++			if own_speed >= MP8_PUSH_MIN_SPEED and rel_speed >= MP8_PUSH_MIN_SPEED and not _mp8_push_cooldowns.has(target_id):
++				_mp8_push_cooldowns[target_id] = MP8_PUSH_RPC_COOLDOWN
++				collider.push_rpc.rpc(horizontal_velocity)
++				velocity = Vector3.ZERO
++				push_velocity = - horizontal_velocity.normalized()
+ 			break
+ 
+ var tween_push_volume: Tween
+@@ -433,6 +453,8 @@ func set_active_rpc(_active: bool):
+ 	can_control = _active
+ 
+ 	velocity = Vector3.ZERO
++	if not _active:
++		_mp8_push_cooldowns.clear()
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func set_eliminated_rpc():
+@@ -472,10 +494,8 @@ func attach_crate_rpc(_path: NodePath):
+ @rpc("any_peer", "call_local", "reliable")
+ func detach_crate_rpc():
+ 
+-	if forked_crate:
+-
+-		fork_item_visual.visible = false
+-		forked_crate = null
++	fork_item_visual.visible = false
++	forked_crate = null
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func disable_at_round_end_rpc():
+@@ -483,6 +503,7 @@ func disable_at_round_end_rpc():
+ 	active = false
+ 	can_control = false
+ 	movement_input = Vector3.ZERO
++	_mp8_push_cooldowns.clear()
+ 
+ 	if fork_tween:
+ 		fork_tween.stop()

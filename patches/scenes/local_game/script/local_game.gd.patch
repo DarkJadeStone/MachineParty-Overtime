@@ -82,7 +82,24 @@ diff --git a/scenes/local_game/script/local_game.gd b/scenes/local_game/script/l
  
  	if not more_rounds:
  		for k in game_score_by_network_id.keys():
-@@ -299,8 +329,12 @@ func _on_minigame_loaded(_network_id: int):
+@@ -256,9 +286,14 @@ func hide_score_screen_rpc():
+ 	intermission_manager.screen_score.hide_score_screen()
+ 
+ @rpc("authority", "call_remote", "reliable")
+-func update_playlist_state_rpc(_minigame_list, next_minigame_index, next_minigame_identifier):
+-
++func update_playlist_state_rpc(_minigame_list, next_minigame_index = null, next_minigame_identifier = null):
++	# MinigameEnd sends only the remaining list. The picker has not selected
++	# another game yet, so this delta cannot complete an initial join snapshot.
++	if (next_minigame_index == null) != (next_minigame_identifier == null):
++		return
+ 	session_minigame_list = _minigame_list
++	if next_minigame_index == null:
++		return
+ 
+ 	session_next_minigame_index = next_minigame_index
+ 	session_next_minigame_identifier = next_minigame_identifier
+@@ -299,8 +334,12 @@ func _on_minigame_loaded(_network_id: int):
  	capture_input = false
  
  func _on_minigame_ready(_network_id: int):
@@ -97,7 +114,7 @@ diff --git a/scenes/local_game/script/local_game.gd b/scenes/local_game/script/l
  	state_machine.transition_to_rpc(&"MinigameStart")
  	minigame.initialize(
  		session_current_minigame_round, 
-@@ -308,14 +342,65 @@ func _on_minigame_ready(_network_id: int):
+@@ -308,14 +347,65 @@ func _on_minigame_ready(_network_id: int):
  		total_score_by_network_id
  	)
  

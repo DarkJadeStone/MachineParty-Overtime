@@ -213,7 +213,7 @@ diff --git a/minigames/train_race/scripts/train_race.gd b/minigames/train_race/s
  
  
  
-@@ -186,6 +362,8 @@ func check_game_end():
+@@ -186,20 +362,63 @@ func check_game_end():
  				active_player.trigger_achievement_rpc.rpc()
  				break
  
@@ -222,10 +222,13 @@ diff --git a/minigames/train_race/scripts/train_race.gd b/minigames/train_race/s
  	player_scores_finalized.emit(player_scores)
  
  	await get_tree().create_timer(2.0).timeout
-@@ -194,12 +372,53 @@ func check_game_end():
- 	state_machine.transition_to_rpc.rpc(&"Finished")
- 	set_effects_visibility_rpc.rpc(false)
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	mp8_set_sfx_linear_volume(0.0)
  
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
++
 +# [MP8] 结算日志。纯为事后核对 —— 配合「验收口径」把 ② 的判据降级成
 +# "真人玩到时顺手瞄一眼"。只在服务器侧跑（check_game_end 本来就是服务器调的）。
 +#
@@ -261,7 +264,7 @@ diff --git a/minigames/train_race/scripts/train_race.gd b/minigames/train_race/s
 +		return String(players[network_id].player_presence.network_name)
 +	return "id%d" % network_id
 +
-+
+ 
  @rpc("any_peer", "call_local", "reliable")
  func remove_player_rpc(_network_id: int):
  

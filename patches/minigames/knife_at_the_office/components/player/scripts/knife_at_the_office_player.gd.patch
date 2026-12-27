@@ -53,7 +53,22 @@ diff --git a/minigames/knife_at_the_office/components/player/scripts/knife_at_th
  	if DynamicInput.is_action_just_pressed(player_presence.device_id, "action_1") && !knife_on_cooldown:
  
  		if is_holding_syringe:
-@@ -523,6 +546,10 @@ func play_scream_sound():
+@@ -504,9 +527,13 @@ func infected_rpc(_by_player: int):
+ 	var tween_infected = create_tween().set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_CUBIC).set_parallel()
+ 	tween_infected.tween_property(ik_right_hand, "influence", 0, 0.2)
+ 	await get_tree().create_timer(5).timeout
++	if not is_inside_tree():
++		return
+ 
+ 	active = true
+-	set_has_item_rpc.rpc(true, false)
++	# infected_rpc is already call_local across all peers; apply locally to avoid
++	# an N*N RPC fanout and duplicate item_found emissions on the server.
++	set_has_item_rpc(true, false)
+ 
+ func play_scream_sound():
+ 
+@@ -523,6 +550,10 @@ func play_scream_sound():
  
  func set_infected_name_label():
  
@@ -64,7 +79,7 @@ diff --git a/minigames/knife_at_the_office/components/player/scripts/knife_at_th
  	if infected_label_visible:
  		return
  
-@@ -570,7 +597,13 @@ func set_local_values(starting_layer: int):
+@@ -570,7 +601,13 @@ func set_local_values(starting_layer: int):
  
  	local_visual_layer_from = starting_layer
  
@@ -78,7 +93,7 @@ diff --git a/minigames/knife_at_the_office/components/player/scripts/knife_at_th
  	fog_of_war.set_local_values(starting_layer)
  
  @rpc("any_peer", "call_local", "reliable")
-@@ -624,14 +657,34 @@ func set_player_presence(_network_id: int):
+@@ -624,14 +661,34 @@ func set_player_presence(_network_id: int):
  func set_game_reference_from_path(_game_reference_path: NodePath):
  	game_reference = get_node(_game_reference_path)
  
@@ -116,7 +131,7 @@ diff --git a/minigames/knife_at_the_office/components/player/scripts/knife_at_th
  @rpc("any_peer", "call_local", "reliable")
  func set_can_search_rpc(_can_search: bool):
  
-@@ -652,7 +705,16 @@ func set_has_item_rpc(_has_item: bool, _equip_item: bool = true):
+@@ -652,7 +709,16 @@ func set_has_item_rpc(_has_item: bool, _equip_item: bool = true):
  		tween_equip.tween_property(ik_left_hand, "influence", 1, 0.3)
  		tween_equip.tween_property(syringe_in_hand, "scale", Vector3(1, 1, 1), 0.3)
  
@@ -134,7 +149,7 @@ diff --git a/minigames/knife_at_the_office/components/player/scripts/knife_at_th
  
  	if multiplayer.is_server() && _equip_item:
  
-@@ -667,7 +729,9 @@ func set_has_item_rpc(_has_item: bool, _equip_item: bool = true):
+@@ -667,7 +733,9 @@ func set_has_item_rpc(_has_item: bool, _equip_item: bool = true):
  	if has_item:
  		ach_active = true
  		ach_item_acquire_timer = ach_item_acquire_duration

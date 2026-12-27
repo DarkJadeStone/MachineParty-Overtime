@@ -1,0 +1,285 @@
+diff --git a/modules/minigame/minigame.gd b/modules/minigame/minigame.gd
+--- a/modules/minigame/minigame.gd
++++ b/modules/minigame/minigame.gd
+@@ -9,6 +9,11 @@ class_name Minigame
+ 
+ var players_loaded: Array[int]
+ var is_all_player_loaded: bool = false
++var _mp8_load_gate_released: bool = false
++var _mp8_rpc_targets: Array[int] = []
++var _mp8_load_confirmed: Array[int] = []
++var _mp8_load_syncs: Array[MultiplayerSynchronizer] = []
++var _mp8_rpc_path: NodePath
+ var round_number: int = 0
+ var total_rounds: int = 0
+ 
+@@ -36,9 +41,142 @@ signal debug_player_specifics_initialized(transform)
+ @warning_ignore("unused_signal")
+ signal before_player_marker_show()
+ 
++# RPC visibility is per node. Restrict sends for the whole branch, including
++# state machines, players and dynamically spawned descendants. The original
++# SceneMultiplayer still owns receiving, path caches, authority and polling.
++class Mp8RoundMultiplayer:
++	extends MultiplayerAPIExtension
++
++	var source: MultiplayerAPI
++	var roster: Array[int]
++	var broadcast_only: bool
++	var confirmed: Array[int]
++	var synchronizers: Array[MultiplayerSynchronizer]
++
++	func _init(api: MultiplayerAPI, peers: Array[int], only_broadcasts := false,
++			loaded: Array[int] = [], syncs: Array[MultiplayerSynchronizer] = []):
++		source = api
++		roster = peers
++		broadcast_only = only_broadcasts
++		confirmed = loaded
++		synchronizers = syncs
++
++	func _poll() -> Error:
++		return OK
++
++	func _get_multiplayer_peer() -> MultiplayerPeer:
++		return source.multiplayer_peer
++
++	func _get_unique_id() -> int:
++		return source.get_unique_id()
++
++	func _get_peer_ids() -> PackedInt32Array:
++		return source.get_peers()
++
++	func _get_remote_sender_id() -> int:
++		return source.get_remote_sender_id()
++
++	func _visible(id: int) -> bool:
++		# The host already owns the scene when it asks the clients to load.
++		return id > 0 and roster.has(id) and (broadcast_only or id == 1 or confirmed.has(id))
++
++	func _rpc(peer: int, object: Object, method: StringName, args: Array) -> Error:
++		var me := source.get_unique_id()
++		if peer > 0:
++			if peer == me or broadcast_only or _visible(peer):
++				return source.rpc(peer, object, method, args)
++			return OK
++		var peers := source.get_peers()
++		var allowed := true
++		for id in peers:
++			if id != -peer and not _visible(id):
++				allowed = false
++				break
++		if allowed:
++			return source.rpc(peer, object, method, args)
++		# A restricted broadcast must still execute a call_local method once,
++		# after sending, and preserve get_remote_sender_id() in that call.
++		var result := OK
++		for id in peers:
++			if id != -peer and _visible(id):
++				var err := source.rpc(id, object, method, args)
++				if err != OK:
++					result = err
++		var script: Script = object.get_script()
++		if me != -peer and script and script.get_rpc_config().get(method, {}).get("call_local", false):
++			var err := source.rpc(me, object, method, args)
++			if err != OK:
++				return err
++		return result
++
++	func _object_configuration_add(object: Object, config: Variant) -> Error:
++		# The SceneTree also registers the branch root as (null, NodePath).
++		# Forwarding that would change the path used by the entire session.
++		if object == null:
++			return OK
++		if config is MultiplayerSynchronizer:
++			config.add_visibility_filter(_visible)
++			synchronizers.append(config)
++		return source.object_configuration_add(object, config)
++
++	func _object_configuration_remove(object: Object, config: Variant) -> Error:
++		if object == null:
++			return OK
++		var err := source.object_configuration_remove(object, config)
++		if config is MultiplayerSynchronizer:
++			config.remove_visibility_filter(_visible)
++			synchronizers.erase(config)
++		return err
++
++func _enter_tree() -> void:
++	if GameManager.local_game or not multiplayer.has_multiplayer_peer() or _mp8_rpc_targets.is_empty():
++		return
++	_mp8_rpc_path = get_path()
++	get_tree().set_multiplayer(Mp8RoundMultiplayer.new(
++		multiplayer, _mp8_rpc_targets, false, _mp8_load_confirmed, _mp8_load_syncs
++	), _mp8_rpc_path)
++	# The engine spawns a node publicly if it lacks a synchronizer owned by
++	# the spawner's authority. Register the same guard at both ends, before
++	# the spawner starts tracking children (including scenes without syncs).
++	for spawner in find_children("*", "MultiplayerSpawner", true, false):
++		var container := spawner.get_node_or_null(spawner.spawn_path)
++		if container and not container.child_entered_tree.is_connected(_mp8_rpc_guard_spawn):
++			container.child_entered_tree.connect(_mp8_rpc_guard_spawn.bind(spawner))
++
++func _mp8_rpc_guard_spawn(actor: Node, spawner: MultiplayerSpawner) -> void:
++	# Keep the guard off the actor: player authority can transfer recursively.
++	var guard := MultiplayerSynchronizer.new()
++	guard.replication_config = SceneReplicationConfig.new()
++	guard.root_path = NodePath("../" + str(spawner.get_path_to(actor)))
++	guard.visibility_update_mode = MultiplayerSynchronizer.VISIBILITY_PROCESS_NONE
++	# Godot combines the spawn visibility of authoritative syncs with OR.
++	# Do not override an existing sync's private/explicit visibility. The
++	# fallback becomes relevant if that sync transfers to a client later.
++	var original := actor.find_children("*", "MultiplayerSynchronizer", true, false)
++	if not original.is_empty():
++		guard.add_visibility_filter(func(_id: int) -> bool:
++			for sync in original:
++				if is_instance_valid(sync) and sync.get_multiplayer_authority() == spawner.get_multiplayer_authority() and sync.get_node_or_null(sync.root_path) == actor:
++					return false
++			return true)
++	spawner.add_child(guard, false, Node.INTERNAL_MODE_BACK)
++	actor.tree_exiting.connect(func():
++		# Stop replication before the actor disappears. Freeing the sibling
++		# synchronously is unsafe while the entire branch is leaving the tree.
++		guard.root_path = NodePath()
++		guard.queue_free()
++	, CONNECT_ONE_SHOT)
++
++func _exit_tree() -> void:
++	if not _mp8_rpc_path.is_empty():
++		get_tree().set_multiplayer(null, _mp8_rpc_path)
++		_mp8_rpc_path = NodePath()
++
+ func _ready() -> void :
+ 
+-	set_effects_visibility_rpc.rpc(true)
++	# Each peer restores its own effects when its minigame enters the tree.
++	# The host's ready signal below is what starts loading on remote peers.
++	set_effects_visibility_rpc(true)
+ 
+ 	GameManager.can_set_cursor = false
+ 
+@@ -58,13 +196,41 @@ func _ready() -> void :
+ 	if NetworkManager.active_backend.self_data.get("debug", false):
+ 		initialize_debug_specifics()
+ 
++func _mp8_target_peers() -> Array[int]:
++	var targets: Array[int] = []
++	for id in multiplayer.get_peers():
++		if _mp8_rpc_targets.has(id) and _mp8_load_confirmed.has(id):
++			targets.append(id)
++	return targets
++
++func mp8_set_effects_visibility(_visible: bool) -> void:
++	set_effects_visibility_rpc(_visible)
++	if not GameManager.local_game and multiplayer.has_multiplayer_peer() and multiplayer.is_server():
++		for peer_id in _mp8_target_peers():
++			set_effects_visibility_rpc.rpc_id(peer_id, _visible)
++
++func mp8_set_sfx_linear_volume(_linear_volume: float) -> void:
++	set_minigame_sfx_linear_volume_rpc(_linear_volume)
++	if not GameManager.local_game and multiplayer.has_multiplayer_peer() and multiplayer.is_server():
++		for peer_id in _mp8_target_peers():
++			set_minigame_sfx_linear_volume_rpc.rpc_id(peer_id, _linear_volume)
++
++func mp8_set_countdown_message(message: String, fade_time: float = 0.5, _size: int = 128) -> void:
++	set_countdown_mesage_rpc(message, fade_time, _size)
++	if not GameManager.local_game and multiplayer.has_multiplayer_peer() and multiplayer.is_server():
++		for peer_id in _mp8_target_peers():
++			set_countdown_mesage_rpc.rpc_id(peer_id, message, fade_time, _size)
++
+ func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}):
+ 
+ 	round_number = _round_number
+ 	total_rounds = _total_rounds
+-	minigame_overlay.set_round_rpc.rpc(_round_number, _total_rounds)
++	minigame_overlay.set_round_rpc(_round_number, _total_rounds)
++	if not GameManager.local_game and multiplayer.has_multiplayer_peer() and multiplayer.is_server():
++		for peer_id in _mp8_target_peers():
++			minigame_overlay.set_round_rpc.rpc_id(peer_id, _round_number, _total_rounds)
+ 
+-	set_minigame_sfx_linear_volume_rpc.rpc(1.0)
++	mp8_set_sfx_linear_volume(1.0)
+ 
+ func initialize_debug_specifics():
+ 	minigame_overlay.visible = false
+@@ -84,16 +250,18 @@ func _on_countdown_started():
+ 	SoundManager.play_omni_rpc.rpc("countdown_mechanism2", "SFX", linear_to_db(0.4), 0.6)
+ 
+ func _on_countdown_tick(time_left: int):
+-	set_countdown_mesage_rpc.rpc(str(time_left))
++	mp8_set_countdown_message(str(time_left))
+ 	SoundManager.play_omni_rpc.rpc("countdown_mechanism2", "SFX", linear_to_db(0.4), 0.6)
+ 
+ func _on_countdown_expired():
+-	set_countdown_mesage_rpc.rpc("GO!")
++	mp8_set_countdown_message("GO!")
+ 	SoundManager.play_omni_rpc.rpc("countdown_mechanism2", "SFX", linear_to_db(0.4), 0.8)
+ 
+ func _on_host_exit():
+ 
+-	game_ended.rpc()
++	if not GameManager.local_game and multiplayer.has_multiplayer_peer() and multiplayer.is_server():
++		for peer_id in _mp8_target_peers():
++			game_ended.rpc_id(peer_id)
+ 	get_tree().change_scene_to_packed(GameManager.IntermissionScene)
+ 
+ 
+@@ -126,8 +294,56 @@ func game_ended():
+ 
+ @rpc("any_peer", "call_remote", "reliable")
+ func player_loaded(network_id: int):
++	if not multiplayer.is_server():
++		return
++	var sender: int = multiplayer.get_remote_sender_id()
++	if sender != 0 and sender != network_id:
++		return
++	if sender == 0 and network_id != multiplayer.get_unique_id():
++		return
++	if not _mp8_rpc_targets.is_empty() and not _mp8_rpc_targets.has(network_id):
++		return
++	# A debug observer can own a loaded scene without being a participant.
++	if _mp8_rpc_targets.has(network_id) and not _mp8_load_confirmed.has(network_id):
++		_mp8_load_confirmed.append(network_id)
++		if network_id != multiplayer.get_unique_id():
++			# Let already-loaded clients address the new scene only after the
++			# host receives its authentic ready report, before starting play.
++			_mp8_load_peers_rpc.rpc(_mp8_load_confirmed)
++			for sync in _mp8_load_syncs:
++				sync.update_visibility(network_id)
++	if not PlayerManager.player_presences.has(network_id):
++		return
++	if players_loaded.has(network_id):
++		return
+ 	players_loaded.append(network_id)
++	_mp8_load_recheck_gate()
+ 
+-	if multiplayer.is_server():
+-		if players_loaded.size() == PlayerManager.player_presences.size():
+-			all_players_loaded()
++@rpc("authority", "call_remote", "reliable")
++func _mp8_load_peers_rpc(loaded: Array) -> void:
++	if multiplayer.is_server() or multiplayer.get_remote_sender_id() != 1:
++		return
++	_mp8_load_confirmed.assign(loaded)
++	for sync in _mp8_load_syncs:
++		sync.update_visibility()
++
++# Only participating presences count. Spectator, stale and duplicate reports
++# cannot replace an unloaded player, including when a disconnect shrinks the
++# roster. Claim before invoking overrides; leave their existing flag/signal and
++# local-game direct initialization contracts intact.
++func _mp8_load_recheck_gate() -> void:
++	if not multiplayer.is_server():
++		return
++	var participants: Dictionary = PlayerManager.player_presences
++	var valid_loaded: Array[int] = []
++	for id in players_loaded:
++		if participants.has(id) and not valid_loaded.has(id):
++			valid_loaded.append(id)
++	players_loaded.assign(valid_loaded)
++	if _mp8_load_gate_released or is_all_player_loaded or participants.is_empty():
++		return
++	for id in participants.keys():
++		if not players_loaded.has(id):
++			return
++	_mp8_load_gate_released = true
++	all_players_loaded()

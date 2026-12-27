@@ -703,7 +703,7 @@ diff --git a/minigames/exploding_collar_race/scripts/exploding_collar_race.gd b/
  		)
  		mine_instance.set_active_rpc.rpc()
  		mine_instance.exploded.connect(_on_mine_exploded)
-@@ -221,6 +875,10 @@ func check_game_end():
+@@ -221,13 +875,17 @@ func check_game_end():
  	if not active_players.is_empty():
  		return
  
@@ -714,6 +714,15 @@ diff --git a/minigames/exploding_collar_race/scripts/exploding_collar_race.gd b/
  	player_scores_finalized.emit(player_scores)
  
  	await get_tree().create_timer(2.0).timeout
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	mp8_set_sfx_linear_volume(0.0)
+ 
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ 
+ 
 @@ -255,6 +913,19 @@ func remove_active_player_rpc(_network_id: int, remove_player_character: bool =
  		player_characters.erase(_network_id)
  

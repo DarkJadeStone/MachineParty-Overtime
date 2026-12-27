@@ -40,7 +40,18 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/components/player/components/
  		if not using_joystick:
  			process_local_mouse_and_keyboard_input(_delta)
  			return
-@@ -594,3 +608,5 @@ func _on_input_device_changed(input_device: GameManager.InputDevice):
+@@ -517,7 +531,9 @@ func reset_cube(network_id: int):
+ 		for cs in cube_segments:
+ 			cs.set_active(true)
+ 
+-	set_all_segments_visibility_rpc.rpc(true)
++	# reset_cube_rpc is already call_local across all peers; apply visibility locally
++	# to avoid an N*N*N broadcast storm (keep set_all_segments_visibility_rpc for player_reset_cube).
++	set_all_segments_visibility_rpc(true)
+ 
+ 
+ 
+@@ -594,3 +610,5 @@ func _on_input_device_changed(input_device: GameManager.InputDevice):
  			CursorManager.set_active(true)
  			CursorManager.set_mouse_mode(Input.MouseMode.MOUSE_MODE_VISIBLE)
  			CursorManager.set_cursor(true, true)

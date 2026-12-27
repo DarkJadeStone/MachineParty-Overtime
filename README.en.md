@@ -1,5 +1,7 @@
 <p align="center"><a href="README.md">简体中文</a> · English</p>
 
+> [1.8-dev preview](docs/PREVIEW_1.8.md) · [Test results and limitations](docs/VERIFICATION_1.8-dev.md#english). Downloads and installation instructions below still cover stable release 1.7.
+
 ![Machine Party Overtime 1.7 — Double the players. Fill the floor.](images/overtime-banner-en.png)
 
 <p align="center"><strong>Eight players, with arenas, mechanics and scoring adapted together.</strong></p>
@@ -64,7 +66,7 @@ Existing online gameplay captures retain the game's low-resolution look. They do
 | Your use case | Package |
 | --- | --- |
 | Normal installation and restoration | **`Machine-Party-Overtime-1.7.zip`** |
-| Command-line use | `Machine-Party-Overtime-1.7-CLI.zip` |
+| Command-line installer (not an in-game console) | `Machine-Party-Overtime-1.7-CLI.zip` |
 | A compatible MPML loader is already installed | `Machine-Party-Overtime-1.7-MPML.zip` |
 
 The MPML route and direct PCK patching are alternatives. **Do not stack them.** Restore vanilla before switching.
@@ -92,12 +94,14 @@ Hashes identify file contents. They are not publisher signatures or antivirus ce
 
 ## Documentation and feedback
 
-[Install and upgrade](docs/INSTALL.md#english-quick-start) · [Changelog](docs/CHANGELOG.md) · [Build from source](docs/BUILD.md) · [Report a problem](https://github.com/DarkJadeStone/MachineParty-Overtime/issues) · [Credits](docs/CREDITS.md)
+[Install and upgrade](docs/INSTALL.md#english-quick-start) · [Changelog](docs/CHANGELOG.md) · [Build from source](docs/BUILD.md) · [Code Signing Policy](CODE_SIGNING_POLICY.md) · [Report a problem](https://github.com/DarkJadeStone/MachineParty-Overtime/issues) · [Credits](docs/CREDITS.md)
 
 Please include the game/Mod versions, player count, online/local mode and when the problem happens. The launcher opens the game log folder; reports are still welcome when logs are unavailable.
 
-The repository contains **70 diff patches** against scripts from your own legitimate game copy, plus this project's installer, adapter and build tools.
+The repository contains diff patches against scripts from your own legitimate game copy (exact count in `VERSION.txt`), plus this project's installer, adapter and build tools.
 Original PCKs, artwork, audio and complete decompiled scripts are not distributed. [Build instructions →](docs/BUILD.md)
+
+[Code signing policy](CODE_SIGNING_POLICY.md) · The 1.7 installers and current development builds are unsigned. The project plans to apply for SignPath Foundation support.
 
 An unofficial community mod, not affiliated with or endorsed by the game's developer or publisher. Please support the original game.
 Original contributions use the [MIT license](LICENSE); the game's content belongs to its respective rights holders.

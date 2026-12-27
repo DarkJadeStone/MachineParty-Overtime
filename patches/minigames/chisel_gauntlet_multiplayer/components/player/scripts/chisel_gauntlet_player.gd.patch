@@ -1,16 +1,77 @@
 diff --git a/minigames/chisel_gauntlet_multiplayer/components/player/scripts/chisel_gauntlet_player.gd b/minigames/chisel_gauntlet_multiplayer/components/player/scripts/chisel_gauntlet_player.gd
 --- a/minigames/chisel_gauntlet_multiplayer/components/player/scripts/chisel_gauntlet_player.gd
 +++ b/minigames/chisel_gauntlet_multiplayer/components/player/scripts/chisel_gauntlet_player.gd
-@@ -73,6 +73,8 @@ func _physics_process(_delta: float) -> void :
+@@ -37,7 +37,11 @@ var active: bool = false
+ var alive: bool = true
+ var spectating: bool = false
+ var submitted: bool = false
++const MP8_DEAD_INPUT_INTERVAL: float = 0.05
++const MP8_DEAD_INPUT_EPSILON: float = 0.02
+ var dead_input: Vector2 = Vector2.ZERO
++var _mp8_last_dead_input: Vector2 = Vector2.ZERO
++var _mp8_dead_input_accum: float = 0.0
+ var game_instance: ChiselGauntletMinigame
  
- 	if PauseMenu.active:
- 		return
-+	if GameManager.local_game and player_presence != null and not player_presence.local_controller_connected:
+ 
+@@ -64,24 +68,48 @@ func _ready() -> void :
+ 	)
+ 	interaction_handler.solution_submitted.connect(_on_solution_submitted)
+ 
+-func _physics_process(_delta: float) -> void :
++func _physics_process(delta: float) -> void :
+ 
+ 	if GameManager.local_game:
+-
+ 		local_camera.global_transform = camera.global_transform
+ 		local_camera.fov = camera.fov
+-
+-	if PauseMenu.active:
 +		return
++	if alive or player_presence == null:
+ 		return
  
- 	if not alive:
+-	if not alive:
+-
+-		var input = Vector2(
+-			DynamicInput.get_axis(player_presence.device_id, "left", "right"), 
++	# Pause and focus loss follow the same immediate release path as the stick.
++	var input := Vector2.ZERO
++	if not PauseMenu.active and GameManager.game_focused:
++		input = Vector2(
++			DynamicInput.get_axis(player_presence.device_id, "left", "right"),
+ 			DynamicInput.get_axis(player_presence.device_id, "down", "up")
+ 		)
  
-@@ -106,27 +108,37 @@ func _on_solution_submitted(solution: Array[int]):
+-		upate_dead_input_rpc.rpc(input)
++	# Restart above the release threshold so stick noise cannot toggle the
++	# unthrottled press/release edges every frame.
++	var had_input := _mp8_last_dead_input != Vector2.ZERO
++	var deadzone := MP8_DEAD_INPUT_EPSILON if had_input else 2.0 * MP8_DEAD_INPUT_EPSILON
++	if not input.is_finite() or input.length() <= deadzone:
++		if had_input:
++			_mp8_send_dead_input(Vector2.ZERO)
++		return
++
++	if not had_input or multiplayer.is_server():
++		if input != _mp8_last_dead_input:
++			_mp8_send_dead_input(input)
++		return
++
++	_mp8_dead_input_accum += delta
++	if _mp8_dead_input_accum >= MP8_DEAD_INPUT_INTERVAL and input.distance_to(_mp8_last_dead_input) > MP8_DEAD_INPUT_EPSILON:
++		_mp8_send_dead_input(input)
++
++func _mp8_send_dead_input(to_send: Vector2) -> void:
++	_mp8_last_dead_input = to_send
++	_mp8_dead_input_accum = 0.0
++	if multiplayer.is_server():
++		upate_dead_input_rpc(to_send)
++	else:
++		upate_dead_input_rpc.rpc_id(1, to_send)
+ 
+ func _on_solution_submitted(solution: Array[int]):
+ 
+@@ -106,27 +134,37 @@ func _on_solution_submitted(solution: Array[int]):
  
  func setup_local_visuals(player_index: int):
  
@@ -57,7 +118,34 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/components/player/scripts/chi
  
  
  
-@@ -289,6 +301,21 @@ func set_timer_label_text_rpc(text: String):
+@@ -134,9 +172,15 @@ func setup_local_visuals(player_index: int):
+ func set_manager_from_path_rpc(node_path: String):
+ 	game_instance = get_node(node_path)
+ 
+-@rpc("any_peer", "call_local", "unreliable")
++@rpc("any_peer", "call_local", "reliable")
+ func upate_dead_input_rpc(_input: Vector2):
+-	dead_input = _input
++	if alive or player_presence == null:
++		return
++	# Reliable ordering applies per sender. Only the owner can change this input.
++	var sender := multiplayer.get_remote_sender_id()
++	if sender != 0 and sender != player_presence.network_id:
++		return
++	dead_input = _input.clamp(-Vector2.ONE, Vector2.ONE) if _input.is_finite() else Vector2.ZERO
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func eliminate_rpc():
+@@ -269,6 +313,8 @@ func set_cursor_state_rpc(_visible: bool, _play_sound):
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func reset_cube_rpc():
++	if player_presence == null:
++		return
+ 	interaction_handler.reset_cube(player_presence.network_id)
+ 
+ @rpc("any_peer", "call_local", "reliable")
+@@ -289,6 +335,21 @@ func set_timer_label_text_rpc(text: String):
  @rpc("any_peer", "call_local", "reliable")
  func look_at_rpc(target: ChiselGauntletPlayer.LookAtTarget):
  	if !alive: return
@@ -79,7 +167,7 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/components/player/scripts/chi
  	match target:
  
  		ChiselGauntletPlayer.LookAtTarget.None:
-@@ -381,12 +408,16 @@ func set_player_presence(network_id: int):
+@@ -381,12 +442,16 @@ func set_player_presence(network_id: int):
  
  @rpc("any_peer", "call_local", "reliable")
  func teleport_rpc(
@@ -98,7 +186,7 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/components/player/scripts/chi
  @rpc("any_peer", "call_local", "reliable")
  func set_spectate_position_rpc(_position: Vector3):
  
-@@ -400,3 +431,205 @@ func trigger_achievement_rpc():
+@@ -400,3 +465,205 @@ func trigger_achievement_rpc():
  		if ach_active:
  			AchievementManager.set_achievement("ACH_05")
  			ach_active = false

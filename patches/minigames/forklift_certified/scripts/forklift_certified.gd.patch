@@ -57,7 +57,15 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  const player_scene = preload("uid://bsv3e0qog8k42")
  
  @export_category("Variables")
-@@ -44,9 +93,57 @@ var set_inactive_area_to: int = -2
+@@ -35,6 +84,7 @@ var active_players: Dictionary[int, Node3D]
+ var player_scores: Dictionary[int, int]
+ var dead_players: Array[int]
+ var player_count: int = 0
++var finished: bool = false
+ 
+ 
+ 
+@@ -44,9 +94,57 @@ var set_inactive_area_to: int = -2
  
  var ach_crate_number: int = 4
  
@@ -115,7 +123,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  	if multiplayer.is_server():
  
  		for c in delivery_area_parent.get_children():
-@@ -65,6 +162,65 @@ func _ready() -> void :
+@@ -65,6 +163,65 @@ func _ready() -> void :
  		await get_tree().create_timer(1.0).timeout
  		minigame_ready.emit(1)
  
@@ -181,8 +189,11 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  func fade_in_ambience():
  	for speaker_controller in ambience_speaker_controllers:
  		speaker_controller.speaker.volume_linear = 0
-@@ -84,7 +240,9 @@ func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}
+@@ -82,9 +239,12 @@ func all_players_loaded():
+ 
+ func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}):
  	super.initialize(_round_number, _total_rounds, _scores)
++	finished = false
  
  	spawn_players()
 -	crate_manager.spawn_crates(PlayerManager.player_presences.keys().size() * 2)
@@ -192,7 +203,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  
  	round_number = _round_number
  	total_rounds = _total_rounds
-@@ -92,32 +250,99 @@ func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}
+@@ -92,32 +252,99 @@ func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}
  
  	state_machine.transition_to_rpc.rpc(&"Round", {"round": _round_number, "total": _total_rounds})
  
@@ -303,7 +314,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  
  		players[network_id] = player_character
  		active_players[network_id] = player_character
-@@ -125,6 +350,9 @@ func spawn_players():
+@@ -125,6 +352,9 @@ func spawn_players():
  
  		counter += 1
  
@@ -313,10 +324,13 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  func cleanup():
  
  	if is_multiplayer_authority():
-@@ -139,25 +367,40 @@ func player_disconnected(_network_id: int):
+@@ -138,51 +368,85 @@ func player_disconnected(_network_id: int):
+ 
  	disconnect_player_rpc.rpc(_network_id)
  	await get_tree().create_timer(1.0).timeout
- 
++	if finished or not is_inside_tree():
++		return
++
 +	# [MP8] T44 守卫：本局还没正式开始（有人卡在加载里，闸门未放行）。
 +	# 此时 `spawn_players()` 还没跑过（它由 `initialize()` 触发），场上一个人都没有，
 +	# 下面那句会把一局**尚未开始**的游戏当成打完了收尾。
@@ -325,12 +339,15 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
 +	if not is_all_player_loaded:
 +		print("[MP8] 叉车认证：%d 掉线时本局还没开始，跳过收尾检查" % _network_id)
 +		return
-+
+ 
  	check_game_end(true)
  
  func check_game_end(from_disconnect: bool = false):
  
 -	if active_players.size() > 1:
++	if finished:
++		return
++
 +	# [MP8] 原版是 `active_players.size() > 1`（一人一区，人数 = 队数）。
 +	# 两人一队后必须数**队**：还剩 2 个人时可能是同一队的两个人，那已经该结束了；
 +	# 也可能是两队各剩一人（队友掉线），那还得接着打。
@@ -342,6 +359,10 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  			start_new_round()
  			return
  
++	finished = true
++	if is_instance_valid(round_timer):
++		round_timer.stop()
++
 +	# [MP8] 原版只给第一个人发冠军分就 `break`。两人一队时冠军是**两个人**，
 +	# 都得拿到 —— 漏一个的话那个人这一局记 0 分。
 +	# 4 人及以下 active_players 只剩 1 个 → 与原版逐值一致。
@@ -356,9 +377,47 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
 +	_mp8_log_scores()
 +
  	await get_tree().create_timer(2.0).timeout
- 	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	if not is_inside_tree():
++		return
++	mp8_set_sfx_linear_volume(0.0)
  
-@@ -204,11 +447,15 @@ func remove_zero_scoring_players():
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ func disable_forklifts():
+ 
+ 	for player in active_players.values():
+-		player.disable_at_round_end_rpc.rpc()
++		if is_instance_valid(player):
++			player.disable_at_round_end_rpc.rpc()
+ 
+ func round_finished():
+ 
++	if finished:
++		return
++
+ 	pre_check_player_count = active_players.keys().size()
+ 
+ 	disable_forklifts()
+ 	if multiplayer.is_server():
+ 		play_round_end_sound.rpc()
+ 	await get_tree().create_timer(1.0).timeout
++	if finished or not is_inside_tree():
++		return
+ 
+ 	remove_zero_scoring_players()
+ 
+ 
+ 	calculate_results()
+ 	await get_tree().create_timer(0.5).timeout
++	if finished or not is_inside_tree():
++		return
+ 
+ 	if active_players.keys().size() == pre_check_player_count:
+ 		extra_crates_to_remove += 1
+@@ -204,11 +468,15 @@ func remove_zero_scoring_players():
  
  		if delivery_area.crates_in_area.size() == 0:
  			zero_scoring_areas.append(delivery_area)
@@ -375,7 +434,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  		player_scores[network_id] = dead_players.size()
  		players_removed.append(network_id)
  
-@@ -221,7 +468,8 @@ func remove_zero_scoring_players():
+@@ -221,7 +489,8 @@ func remove_zero_scoring_players():
  
  func calculate_results():
  
@@ -385,7 +444,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  		return
  
  
-@@ -236,10 +484,14 @@ func calculate_results():
+@@ -236,10 +505,14 @@ func calculate_results():
  
  	var player_ids_by_score: Dictionary
  	for delivery_area in active_delivery_areas:
@@ -402,7 +461,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  
  	var lowest_score: int = player_ids_by_score.keys().min()
  	var heighest_score: int = player_ids_by_score.keys().max()
-@@ -252,7 +504,7 @@ func calculate_results():
+@@ -252,7 +525,7 @@ func calculate_results():
  			player_scores[player_id] = dead_players.size()
  			players_removed.append(player_id)
  			for delivery_area in all_delivery_areas:
@@ -411,7 +470,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  					delivery_area.set_owner_rpc.rpc(set_inactive_area_to)
  
  	for score in player_ids_by_score.keys():
-@@ -265,7 +517,7 @@ func calculate_results():
+@@ -265,7 +538,7 @@ func calculate_results():
  				player_scores[network_id] = dead_players.size()
  				players_removed.append(network_id)
  				for delivery_area in all_delivery_areas:
@@ -420,7 +479,31 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  						delivery_area.set_owner_rpc.rpc(set_inactive_area_to)
  
  	for pid in players_removed:
-@@ -318,20 +570,38 @@ func disconnect_player_rpc(_network_id: int):
+@@ -274,6 +547,9 @@ func calculate_results():
+ 
+ func start_new_round():
+ 
++	if finished:
++		return
++
+ 	var active_player_count = active_players.values().size()
+ 	var crate_count = crate_manager.instances.size()
+ 
+@@ -286,9 +562,12 @@ func start_new_round():
+ 	crate_manager.remove_crates(crates_to_remove)
+ 
+ 	await get_tree().create_timer(7.0).timeout
++	if finished or not is_inside_tree():
++		return
+ 
+ 	for player in active_players.values():
+-		player.set_active_rpc.rpc(true)
++		if is_instance_valid(player):
++			player.set_active_rpc.rpc(true)
+ 
+ 	countdown_time = max(countdown_time - 1, min_countdown_time)
+ 	start_round_timer()
+@@ -318,20 +597,38 @@ func disconnect_player_rpc(_network_id: int):
  		active_players[_network_id].queue_free()
  		active_players.erase(_network_id)
  
@@ -468,7 +551,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  @rpc("authority", "call_local", "reliable")
  func remove_active_player_rpc(_network_id: int):
  
-@@ -341,9 +611,9 @@ func remove_active_player_rpc(_network_id: int):
+@@ -341,9 +638,9 @@ func remove_active_player_rpc(_network_id: int):
  
  		if multiplayer.is_server():
  			var blood_decal_position = Vector3(
@@ -481,7 +564,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  			)
  			spawn_blood_rpc.rpc(blood_decal_position)
  		active_players.erase(_network_id)
-@@ -351,9 +621,27 @@ func remove_active_player_rpc(_network_id: int):
+@@ -351,9 +648,27 @@ func remove_active_player_rpc(_network_id: int):
  @rpc("authority", "call_local", "reliable")
  func spawn_blood_rpc(_at_pos: Vector3):
  
@@ -512,7 +595,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  	decal.global_position = _at_pos
  	decal.global_rotation = Vector3(decal.global_rotation.x, randf_range(0, 360), decal.global_rotation.z)
  
-@@ -368,23 +656,26 @@ func _on_crate_numbers_changed():
+@@ -368,23 +683,26 @@ func _on_crate_numbers_changed():
  
  	var highest_score: int = 0
  	for da in delivery_areas:
@@ -545,7 +628,7 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  		return
  
  	for da in delivery_areas:
-@@ -392,12 +683,31 @@ func _on_crate_numbers_changed():
+@@ -392,12 +710,31 @@ func _on_crate_numbers_changed():
  		if da.belongs_to_id <= check_id_threshold:
  			continue
  
@@ -583,8 +666,12 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
  
  func _on_round_timer_timeout():
  
-@@ -426,3 +736,582 @@ func _on_player_died(_network_id: int):
+@@ -424,5 +761,591 @@ func _on_player_died(_network_id: int):
+ 		active_players.erase(_network_id)
+ 
  	await get_tree().create_timer(1.0).timeout
++	if finished or not is_inside_tree():
++		return
  
  	check_game_end()
 +
@@ -656,16 +743,21 @@ diff --git a/minigames/forklift_certified/scripts/forklift_certified.gd b/miniga
 +func _mp8_refresh_score_mults() -> void :
 +
 +	var areas: Array = delivery_area_parent.get_children()
-+
++	var active_counts: Array[int] = []
 +	var max_team: int = 1
-+	for members in _mp8_area_members:
-+		max_team = maxi(max_team, (members as Array).size())
 +
 +	for i in _mp8_area_members.size():
-+		if i >= areas.size():
-+			continue
-+		var n: int = (_mp8_area_members[i] as Array).size()
-+		if n <= 0:
++		var active_n: int = 0
++		if i < areas.size() and areas[i].belongs_to_id > check_id_threshold:
++			for pid in (_mp8_area_members[i] as Array):
++				if active_players.has(pid):
++					active_n += 1
++		active_counts.append(active_n)
++		max_team = maxi(max_team, active_n)
++
++	for i in active_counts.size():
++		var n: int = active_counts[i]
++		if n <= 0 or i >= areas.size():
 +			continue
 +		areas[i].mp8_set_score_mult_rpc.rpc(max_team / n)
 +

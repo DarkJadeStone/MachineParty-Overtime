@@ -1,5 +1,7 @@
 <p align="center">简体中文 · <a href="README.en.md">English</a></p>
 
+> **开发中** · [1.8-dev 预览](docs/PREVIEW_1.8.md) · [已验证场景与限制](docs/VERIFICATION_1.8-dev.md)。下方下载和安装说明仍对应稳定版 1.7。
+
 ![Machine Party Overtime 1.7：人数翻倍，工位满员。](images/overtime-banner-zh.png)
 
 <p align="center"><strong>《机械狂欢》八人扩展，场地、玩法与计分一起适配。</strong></p>
@@ -64,7 +66,7 @@
 | 你需要什么 | 下载哪个 |
 | --- | --- |
 | 普通玩家，直接启用或还原 | **`Machine-Party-Overtime-1.7.zip`** |
-| 使用命令行 | `Machine-Party-Overtime-1.7-CLI.zip` |
+| 命令行安装器（非游戏内控制台） | `Machine-Party-Overtime-1.7-CLI.zip` |
 | 已自行安装兼容 MPML | `Machine-Party-Overtime-1.7-MPML.zip` |
 
 MPML 与启动器修改 PCK 是两条替代路线，**不能叠装**。切换前先还原游戏；修改同一脚本的其他 Mod 可能冲突。
@@ -92,12 +94,14 @@ Get-FileHash .\Machine-Party-Overtime-1.7.zip -Algorithm SHA256
 
 ## 文档与反馈
 
-[安装与升级](docs/INSTALL.md) · [完整更新日志](docs/CHANGELOG.md) · [自行构建](docs/BUILD.md) · [反馈问题](https://github.com/DarkJadeStone/MachineParty-Overtime/issues) · [贡献与参考来源](docs/CREDITS.md)
+[安装与升级](docs/INSTALL.md) · [完整更新日志](docs/CHANGELOG.md) · [自行构建](docs/BUILD.md) · [代码签名政策](CODE_SIGNING_POLICY.md) · [反馈问题](https://github.com/DarkJadeStone/MachineParty-Overtime/issues) · [贡献与参考来源](docs/CREDITS.md)
 
 反馈时请说明游戏/Mod 版本、人数、联机或同屏，以及问题发生阶段；日志可由启动器的「游戏日志」按钮找到，拿不到日志也可以描述现象。
 
-公开仓库提供相对正版脚本的 **70 份差异补丁**及本项目安装器、适配层和构建工具。
+公开仓库提供相对正版脚本的差异补丁（具体数量见 `VERSION.txt`）及本项目安装器、适配层和构建工具。
 不分发原版 PCK、美术、音频或完整反编译脚本。[源码构建流程 →](docs/BUILD.md)
+
+[代码签名政策 / Code signing policy](CODE_SIGNING_POLICY.md) · 1.7 和当前开发构建均未签名。项目计划申请 SignPath Foundation 支持。
 
 本项目是非官方社区修改，未获游戏开发商或发行商背书。请支持原作。
 本项目自有代码采用 [MIT 许可证](LICENSE)；原游戏内容的权利归其权利人所有。

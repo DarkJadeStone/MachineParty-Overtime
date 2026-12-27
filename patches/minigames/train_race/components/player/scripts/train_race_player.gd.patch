@@ -1,0 +1,236 @@
+diff --git a/minigames/train_race/components/player/scripts/train_race_player.gd b/minigames/train_race/components/player/scripts/train_race_player.gd
+--- a/minigames/train_race/components/player/scripts/train_race_player.gd
++++ b/minigames/train_race/components/player/scripts/train_race_player.gd
+@@ -42,6 +42,7 @@ var active: bool = false
+ var shoved_by: TrainRacePlayer = null
+ var shoved: bool = false
+ var shoving: bool = false
++var _mp8_shoved_serial: int = 0
+ 
+ var struggle_progress: float = 0.0
+ var grab_progress: float = 0.0
+@@ -134,10 +135,9 @@ func update_physics_normal(delta: float, vertical_velocity: float) -> void :
+ 
+ 			velocity = Vector3.ZERO
+ 			animation_tree.set("parameters/run_blend/blend_amount", 0)
+-			shoved = false
+-			shoved_by.remove_collision_exceptiopn_rpc.rpc(get_path())
+-			remove_collision_exceptiopn_rpc.rpc(shoved_by.get_path())
+-			shoved_by = null
++			_mp8_clear_shoved_rpc(_mp8_shoved_serial)
++			if not GameManager.local_game and multiplayer.has_multiplayer_peer() and is_multiplayer_authority():
++				_mp8_clear_shoved_rpc.rpc(_mp8_shoved_serial)
+ 
+ 	if movement_input.length() > Globals.Epsilon:
+ 
+@@ -180,21 +180,18 @@ func shove():
+ 		"parameters/shove_os/request", AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE
+ 	)
+ 	await get_tree().create_timer(0.1).timeout
++	if not is_inside_tree():
++		return
+ 
+ 	if shoved:
+ 		shoving = false
+ 		return
+ 
+-	for p in players_in_shove_proximity:
+-		p.shoved_rpc.rpc(
+-			global_position, 
+-			p.global_position, 
+-			- visuals.global_basis.z, 
+-			get_path()
+-		)
+-		break
++	_mp8_request_shove(players_in_shove_proximity)
+ 
+ 	await get_tree().create_timer(shove_duration).timeout
++	if not is_inside_tree():
++		return
+ 	shoving = false
+ 
+ 
+@@ -214,18 +211,27 @@ func throw():
+ 	)
+ 	await get_tree().create_timer(0.1).timeout
+ 
+-	for p in players_in_throw_proximity:
+-		add_collision_exception_with(p)
+-		p.shoved_rpc.rpc(
+-			p.global_position, 
+-			global_position, 
+-			get_path()
+-		)
+-		break
++	if not is_inside_tree():
++		return
++	if not shoved:
++		_mp8_request_shove(players_in_throw_proximity)
+ 
+ 	await get_tree().create_timer(throw_duration).timeout
++	if not is_inside_tree():
++		return
+ 	shoving = false
+ 
++func _mp8_request_shove(targets: Array[TrainRacePlayer]) -> void:
++	for p in targets:
++		if not is_instance_valid(p) or p.is_queued_for_deletion():
++			continue
++		var direction := -visuals.global_basis.z
++		if GameManager.local_game or not multiplayer.has_multiplayer_peer():
++			p.shoved_rpc(global_position, p.global_position, direction, get_path())
++		else:
++			p.shoved_rpc.rpc_id(p.get_multiplayer_authority(), global_position, p.global_position, direction, get_path())
++		break
++
+ func update_animations(_delta: float):
+ 
+ 	run_blend = move_toward(
+@@ -251,18 +257,55 @@ func shoved_rpc(
+ 		_shove_strength: float = 1.0
+ 	):
+ 
+-	play_shoved_sound()
++	# Only the shover's owner may report contact. The victim owns acceptance
++	# and sends both transitions on the same reliable channel.
++	var online := not GameManager.local_game and multiplayer.has_multiplayer_peer()
++	if online:
++		if not is_multiplayer_authority():
++			return
++		var sender: int = multiplayer.get_remote_sender_id()
++		if sender != 0:
++			var shover := get_node_or_null(_shover_node_path) as TrainRacePlayer
++			if shover == null or shover == self or shover.get_parent() != get_parent() or shover.get_multiplayer_authority() != sender:
++				return
++	# A zero impulse never enters the decay branch that releases the player.
++	if not _shove_direction.is_finite() or _shove_direction.is_zero_approx() or not is_finite(_shove_strength) or _shove_strength <= 0.0:
++		return
++	if not _position.is_finite() or not _shove_global_position.is_finite():
++		return
+ 
+ 	if shoved:
+ 		return
+ 
++	_mp8_shoved_serial += 1
++	var serial: int = _mp8_shoved_serial
++	_mp8_apply_shoved_local(
++		_position, _shove_global_position, _shove_direction, _shover_node_path, _shove_strength, serial
++	)
++	if online:
++		_mp8_apply_shoved_rpc.rpc(
++			_position, _shove_global_position, _shove_direction, _shover_node_path, _shove_strength, serial
++		)
++
++func _mp8_apply_shoved_local(
++		_position: Vector3,
++		_shove_global_position: Vector3,
++		_shove_direction: Vector3,
++		_shover_node_path: NodePath,
++		_shove_strength: float,
++		shoved_serial: int
++	) -> void:
++
++	play_shoved_sound()
+ 	shoved = true
+ 
+ 	shoved_hitbox_area.set_collision_layer_value(17, true)
+ 	shoved_hitbox_area.set_collision_mask_value(17, true)
+ 
+-	shoved_by = get_node(_shover_node_path)
+-	add_collision_exception_with(shoved_by)
++	shoved_by = get_node_or_null(_shover_node_path) as TrainRacePlayer
++	if is_instance_valid(shoved_by):
++		add_collision_exception_with(shoved_by)
++		shoved_by.tree_exiting.connect(_mp8_release_shover)
+ 	event_shoved.emit()
+ 
+ 	movement_input = Vector3.ZERO
+@@ -277,18 +320,58 @@ func shoved_rpc(
+ 
+ 	shoved_from_direction.emit(shoved_from_direction_key)
+ 
+-	set_animation_tree_parameter_rpc.rpc(
++	set_animation_tree_parameter_rpc(
+ 		"parameters/shoved_os/request", AnimationNodeOneShot.ONE_SHOT_REQUEST_FIRE
+ 	)
+ 
+-	shove_velocity += _shove_direction.normalized() * (shove_strength * direction_strength * _shove_strength)
++	shove_velocity = _shove_direction.normalized() * (shove_strength * direction_strength * _shove_strength)
+ 
+-	await get_tree().create_timer(0.4).timeout
++	# Disconnect automatically when the player leaves during the animation.
++	get_tree().create_timer(0.4).timeout.connect(_mp8_end_shove_hitbox.bind(shoved_serial), CONNECT_ONE_SHOT)
++
++func _mp8_end_shove_hitbox(shoved_serial: int) -> void:
++	if not is_inside_tree() or shoved_serial != _mp8_shoved_serial:
++		return
+ 
+ 	shoved_hitbox_area.set_collision_layer_value(17, false)
+ 	shoved_hitbox_area.set_collision_mask_value(17, false)
+ 
++@rpc("authority", "call_remote", "reliable")
++func _mp8_apply_shoved_rpc(
++		_position: Vector3,
++		_shove_global_position: Vector3,
++		_shove_direction: Vector3,
++		_shover_node_path: NodePath,
++		_shove_strength: float,
++		serial: int
++	):
++	if serial <= _mp8_shoved_serial:
++		return
++	if shoved:
++		_mp8_clear_shoved_rpc(_mp8_shoved_serial)
++	_mp8_shoved_serial = serial
++	_mp8_apply_shoved_local(
++		_position, _shove_global_position, _shove_direction, _shover_node_path, _shove_strength, serial
++	)
++
++@rpc("authority", "call_remote", "reliable")
++func _mp8_clear_shoved_rpc(serial: int):
++	if serial <= 0 or serial < _mp8_shoved_serial:
++		return
++	# A recovery also closes the serial if its apply callback was delayed.
++	_mp8_shoved_serial = serial
++	_mp8_release_shover()
++	shoved = false
++	shove_velocity = Vector3.ZERO
++	shoved_hitbox_area.set_collision_layer_value(17, false)
++	shoved_hitbox_area.set_collision_mask_value(17, false)
+ 
++# Unregister the exception while the departing body still has a valid RID.
++func _mp8_release_shover() -> void:
++	if is_instance_valid(shoved_by):
++		shoved_by.tree_exiting.disconnect(_mp8_release_shover)
++		remove_collision_exception_with(shoved_by)
++	shoved_by = null
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func set_animation_tree_parameter_rpc(_parameter: String, _value):
+@@ -298,7 +381,7 @@ func set_animation_tree_parameter_rpc(_parameter: String, _value):
+ func kill_rpc():
+ 
+ 	visible = false
+-	set_active_rpc.rpc(false)
++	set_active_rpc(false)
+ 
+ 	set_collision_layer_value(1, false)
+ 	set_collision_layer_value(10, false)
+@@ -356,10 +439,16 @@ func set_finished_rpc():
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func remove_collision_exceptiopn_rpc(_with):
+-	remove_collision_exception_with(get_node(_with))
++	var target: Node = get_node_or_null(_with)
++	if is_instance_valid(target):
++		remove_collision_exception_with(target)
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func set_player_presence(_network_id: int):
++	# Only the host assigns a player when spawning the round. The node's
++	# authority changes to that player during the assignment itself.
++	if not GameManager.local_game and multiplayer.get_remote_sender_id() not in [0, 1]:
++		return
+ 	super.set_player_presence(_network_id)
+ 
+ 	if GameManager.local_game:

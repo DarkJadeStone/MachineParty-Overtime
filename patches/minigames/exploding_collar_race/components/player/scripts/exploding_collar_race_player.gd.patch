@@ -1,0 +1,336 @@
+diff --git a/minigames/exploding_collar_race/components/player/scripts/exploding_collar_race_player.gd b/minigames/exploding_collar_race/components/player/scripts/exploding_collar_race_player.gd
+--- a/minigames/exploding_collar_race/components/player/scripts/exploding_collar_race_player.gd
++++ b/minigames/exploding_collar_race/components/player/scripts/exploding_collar_race_player.gd
+@@ -97,6 +97,18 @@ var basis_original
+ 
+ var ach_sonar_used: bool = false
+ 
++# [MP8] Multiplayer RPC throttling and per-sweep sonar deduplication state.
++const MP8_PROXIMITY_SYNC_EPSILON: float = 0.02
++const MP8_PROXIMITY_SYNC_INTERVAL: float = 0.05
++const MP8_DETONATION_SYNC_EPSILON: float = 0.02
++const MP8_DETONATION_SYNC_INTERVAL: float = 0.05
++
++var _mp8_sonar_pinged_mines: Dictionary = {}
++var _mp8_last_sent_proximity: float = 1.0
++var _mp8_proximity_sync_cooldown: float = 0.0
++var _mp8_last_sent_detonation_emission: float = 0.0
++var _mp8_detonation_sync_cooldown: float = 0.0
++
+ signal finish_reached()
+ signal exploded_animation_trigger()
+ signal exploded(network_id)
+@@ -122,7 +134,9 @@ func _ready() -> void :
+ 	collar_light_material = StandardMaterial3D.new()
+ 	collar_light_material.emission_enabled = true
+ 	collar_light_material.emission = Color.WHITE
+-	collar_light_material.emission_energy_multiplier = 1
++	collar_light_material.emission_energy_multiplier = 0.0
++	if light_gradient != null:
++		collar_light_material.albedo_color = light_gradient.sample(0.0)
+ 
+ 	for c in collar_light_parent.get_children():
+ 		if c is MeshInstance3D:
+@@ -159,6 +173,7 @@ func _process(_delta: float) -> void :
+ 		ach_sonar_used = true
+ 		using_sonar = true
+ 		sonar_progress = 0.0
++		_mp8_sonar_pinged_mines.clear()
+ 		sonar_mesh.scale = Vector3.ONE * max(sonar_progress * (sonar_radius * 2.0), 0.01)
+ 		sonar_mesh.visible = true
+ 		sonar_started.emit()
+@@ -174,22 +189,55 @@ func stop_sonar():
+ 
+ 	sonar_fade_started = false
+ 	sonar_progress = 0.0
++	_mp8_sonar_pinged_mines.clear()
+ 	fade_out_noise_sound_rpc.rpc()
+ 	using_sonar = false
+ 	sonar_mesh.visible = false
+ 	sonar_finished.emit()
+ 	lower_radio_rpc.rpc()
+ 
++func _mp8_prune_invalid_mines(list: Array) -> void :
++	var i: int = list.size() - 1
++	while i >= 0:
++		var m = list[i]
++		if not is_instance_valid(m) or m.is_queued_for_deletion():
++			list.remove_at(i)
++		i -= 1
++
++func _mp8_reset_mine_detonation() -> void :
++	in_detonation_timer = 0.0
++	detonation_elapsed = 0.0
++	_mp8_detonation_sync_cooldown = 0.0
++	if collar_light_material != null:
++		collar_light_material.emission_energy_multiplier = 0.0
++	if _mp8_last_sent_detonation_emission != 0.0:
++		_mp8_last_sent_detonation_emission = 0.0
++		set_detonation_elapsed_rpc.rpc(0.0)
++
+ func _physics_process(delta: float) -> void :
+-	var start_position = global_position
++	if not active:
++		if multiplayer.is_server():
++			_mp8_reset_mine_detonation()
++		return
+ 
+-	check_mine_proximity()
++	check_mine_proximity(delta)
+ 	update_mine_detonation(delta)
+-	update_sonar(delta)
+ 
+ 	if not active:
++		if multiplayer.is_server():
++			_mp8_reset_mine_detonation()
++		return
++
++	# [MP8] On the server in online mode, remote player nodes only run server-side
++	# mine proximity/detonation above; movement, animation, sonar, and footsteps
++	# belong to the owning peer (synchronized via MultiplayerSynchronizer).
++	if not GameManager.local_game and not is_multiplayer_authority():
+ 		return
+ 
++	var start_position = global_position
++
++	update_sonar(delta)
++
+ 	var vertical_velocity = velocity.y
+ 
+ 	if using_sonar:
+@@ -236,7 +284,7 @@ func _physics_process(delta: float) -> void :
+ 			visuals.global_rotation_degrees, 
+ 			Vector3(footstep_scale, 1.0, 1.0)
+ 		)
+-		EffectManager.spawn_rpc.rpc(
++		EffectManager.spawn_rpc.rpc_id(1, 
+ 			&"dustplume", 
+ 			global_position + (visuals.global_basis.x * footstep_scale * footstep_offset), 
+ 			visuals.basis.z, 
+@@ -290,46 +338,71 @@ func update_sonar(delta: float):
+ 	sonar_progress += delta * sonar_speed
+ 	if sonar_progress >= 1.0:
+ 		sonar_progress = 0.0
++		_mp8_sonar_pinged_mines.clear()
+ 
+ 	sonar_mesh.scale = Vector3.ONE * max(sonar_progress * (sonar_radius * 2.0), 0.01)
+ 	sonar_mesh.transparency = 1.0 - sonar_visibility_curve.sample(sonar_progress)
+ 
+-	for m in mines_in_sonar_proximity:
+-		var distance: float = (global_position - m.global_position).length()
+-		if distance <= sonar_progress * sonar_radius:
+-
+-			m.ping_rpc.rpc()
++	# [MP8] Ping each mine at most once per sonar sweep and never send reliable
++	# ping_rpc broadcasts for mines already mid-ping or freed.
++	var sweep_radius: float = sonar_progress * sonar_radius
++	var i: int = mines_in_sonar_proximity.size() - 1
++	while i >= 0:
++		var m = mines_in_sonar_proximity[i]
++		if not is_instance_valid(m) or m.is_queued_for_deletion():
++			mines_in_sonar_proximity.remove_at(i)
++			i -= 1
++			continue
++
++		var mine_id: int = m.get_instance_id()
++		if not _mp8_sonar_pinged_mines.has(mine_id):
++			var distance: float = (global_position - m.global_position).length()
++			if distance <= sweep_radius:
++				_mp8_sonar_pinged_mines[mine_id] = true
++				if not m.pinging:
++					m.ping_rpc.rpc()
++		i -= 1
+ 
+ func update_mine_detonation(delta: float):
+ 
+ 	if not multiplayer.is_server():
+ 		return
+ 
++	_mp8_prune_invalid_mines(in_mine_detonation)
++
+ 	if not in_mine_detonation.is_empty():
+ 		in_detonation_timer += delta
+ 
+ 		var pulse_speed: float = 32.0
+ 		detonation_elapsed += delta * pulse_speed
+-		collar_light_material.emission_energy_multiplier = (0.5 + sin(detonation_elapsed) * 0.5)
+-		set_detonation_elapsed_rpc.rpc(collar_light_material.emission_energy_multiplier)
++		var emission: float = 0.5 + sin(detonation_elapsed) * 0.5
++		collar_light_material.emission_energy_multiplier = emission
++
++		_mp8_detonation_sync_cooldown = maxf(_mp8_detonation_sync_cooldown - delta, 0.0)
++		var changed: bool = absf(emission - _mp8_last_sent_detonation_emission) >= MP8_DETONATION_SYNC_EPSILON
++		var exact_boundary: bool = (emission <= 0.0 or emission >= 1.0) and emission != _mp8_last_sent_detonation_emission
++		if exact_boundary or (changed and _mp8_detonation_sync_cooldown <= 0.0):
++			_mp8_last_sent_detonation_emission = emission
++			_mp8_detonation_sync_cooldown = MP8_DETONATION_SYNC_INTERVAL
++			set_detonation_elapsed_rpc.rpc(emission)
+ 
+ 		if in_detonation_timer >= detonation_delay:
+ 			for m in in_mine_detonation:
+-				m.explode()
+-				return
++				if is_instance_valid(m) and not m.is_queued_for_deletion():
++					m.explode()
++					return
+ 
+ 	else:
++		_mp8_reset_mine_detonation()
+ 
+-		in_detonation_timer = 0.0
+-		detonation_elapsed = 0.0
+-		collar_light_material.emission_energy_multiplier = 0
+-		set_detonation_elapsed_rpc.rpc(0.0)
+-
+-func check_mine_proximity():
++func check_mine_proximity(delta: float = 0.0):
+ 
+ 	if not multiplayer.is_server():
+ 		return
+ 
++	_mp8_prune_invalid_mines(in_mine_detonation)
++	_mp8_prune_invalid_mines(in_mine_proximity)
++
+ 	var closest_distance: float = INF
+ 	if not in_mine_detonation.is_empty():
+ 		closest_distance = 0.0
+@@ -341,9 +414,14 @@ func check_mine_proximity():
+ 			if distance < closest_distance:
+ 				closest_distance = distance
+ 
+-	set_mine_proximity_rpc.rpc(
+-		clamp((closest_distance - 1.0) / 4.0, 0.0, 1.0)
+-	)
++	var proximity: float = clamp((closest_distance - 1.0) / 4.0, 0.0, 1.0)
++	_mp8_proximity_sync_cooldown = maxf(_mp8_proximity_sync_cooldown - delta, 0.0)
++	var changed: bool = absf(proximity - _mp8_last_sent_proximity) >= MP8_PROXIMITY_SYNC_EPSILON
++	var exact_boundary: bool = (proximity == 0.0 or proximity == 1.0) and proximity != _mp8_last_sent_proximity
++	if exact_boundary or (changed and _mp8_proximity_sync_cooldown <= 0.0):
++		_mp8_last_sent_proximity = proximity
++		_mp8_proximity_sync_cooldown = MP8_PROXIMITY_SYNC_INTERVAL
++		set_mine_proximity_rpc.rpc(proximity)
+ 
+ func explode():
+ 
+@@ -393,6 +471,10 @@ func bump_rpc(direction: Vector3):
+ func enter_van_anim():
+ 
+ 	active = false
++	if multiplayer.is_server():
++		_mp8_reset_mine_detonation()
++	in_mine_detonation.clear()
++	in_mine_proximity.clear()
+ 	blood_trail.set_active(false)
+ 	collider_player.transform.origin = Vector3(0, -999, 0)
+ 	player_name_label.visible = false
+@@ -418,11 +500,13 @@ func enter_van_anim():
+ 		await get_tree().create_timer(4.5, false).timeout
+ 	visuals.visible = false
+ 
+-@rpc("any_peer", "call_local", "unreliable_ordered")
++# These indicators now send changes only. A dropped edge or final zero would
++# leave the client displaying the previous warning indefinitely.
++@rpc("any_peer", "call_local", "reliable")
+ func set_mine_proximity_rpc(value: float):
+ 	collar_light_material.albedo_color = light_gradient.sample(1.0 - value)
+ 
+-@rpc("any_peer", "call_remote", "unreliable_ordered")
++@rpc("any_peer", "call_remote", "reliable")
+ func set_detonation_elapsed_rpc(value: float):
+ 	collar_light_material.emission_energy_multiplier = value
+ 
+@@ -437,6 +521,8 @@ func kill_rpc():
+ 	player_name_label.visible = false
+ 	visuals.visible = false
+ 	active = false
++	if multiplayer.is_server():
++		_mp8_reset_mine_detonation()
+ 
+ 	in_mine_detonation.clear()
+ 	in_mine_proximity.clear()
+@@ -466,7 +552,9 @@ func explode_rpc(damage: int = 1):
+ 	armature_default.visible = false
+ 	armature_torso_cutoff.visible = true
+ 
+-	play_death_sound_rpc.rpc()
++	# [MP8] explode_rpc already runs on every peer via call_local; calling
++	# play_death_sound_rpc.rpc() here caused an N-way audio RPC fanout.
++	speaker_death.play()
+ 
+ 	if lives == 1:
+ 		blood_trail.set_active(true)
+@@ -484,6 +572,8 @@ func explode_rpc(damage: int = 1):
+ 	visuals.visible = false
+ 	player_name_label.visible = false
+ 	active = false
++	if multiplayer.is_server():
++		_mp8_reset_mine_detonation()
+ 
+ 	in_mine_detonation.clear()
+ 	in_mine_proximity.clear()
+@@ -518,6 +608,8 @@ func finished_rpc():
+ 
+ 	finish_reached.emit()
+ 	active = false
++	if multiplayer.is_server():
++		_mp8_reset_mine_detonation()
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func remove():
+@@ -557,6 +649,11 @@ func set_player_presence(network_id: int):
+ 		player_name_label.text = ""
+ 	else:
+ 		set_process(false)
++		if not multiplayer.is_server():
++			set_physics_process(false)
++		if is_instance_valid(sonar_area):
++			sonar_area.set_deferred("monitoring", false)
++			sonar_area.set_deferred("monitorable", false)
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func teleport_rpc(_position: Vector3):
+@@ -586,6 +683,8 @@ func loose_hat_rpc():
+ 
+ 		if is_inside_tree():
+ 			await get_tree().create_timer(0.2).timeout
++		if not is_inside_tree():
++			return
+ 
+ 		DecalManager.spawn_rpc.rpc(
+ 			&"blood_splat_01", 
+@@ -601,22 +700,29 @@ func _on_sonar_area_entered(body):
+ 	if not active:
+ 		return
+ 
+-	if not is_instance_valid(body):
++	if not GameManager.local_game and not is_multiplayer_authority():
++		return
++
++	if not is_instance_valid(body) or not is_instance_valid(body.owner):
+ 		return
+ 
+-	if body.owner and body.owner is ExplodingCollarRaceMine and not mines_in_sonar_proximity.has(body.owner):
++	if body.owner is ExplodingCollarRaceMine and not mines_in_sonar_proximity.has(body.owner):
+ 		mines_in_sonar_proximity.append(body.owner)
+-		body.owner.exploded.connect(_on_mine_in_proximity_exploded)
++		if not body.owner.exploded.is_connected(_on_mine_in_proximity_exploded):
++			body.owner.exploded.connect(_on_mine_in_proximity_exploded)
+ 
+ func _on_sonar_area_exited(body):
+ 
+-	if not is_instance_valid(body):
++	if not is_instance_valid(body) or not is_instance_valid(body.owner):
+ 		return
+ 
+-	if body.owner and body.owner is ExplodingCollarRaceMine:
++	if body.owner is ExplodingCollarRaceMine:
+ 		mines_in_sonar_proximity.erase(body.owner)
+-		body.owner.exploded.disconnect(_on_mine_in_proximity_exploded)
++		if body.owner.exploded.is_connected(_on_mine_in_proximity_exploded):
++			body.owner.exploded.disconnect(_on_mine_in_proximity_exploded)
+ 
+ func _on_mine_in_proximity_exploded(_network_id, mine, _with_effect):
+ 
+ 	mines_in_sonar_proximity.erase(mine)
++	if is_instance_valid(mine):
++		_mp8_sonar_pinged_mines.erase(mine.get_instance_id())

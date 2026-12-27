@@ -1,10 +1,35 @@
 diff --git a/minigames/smoke_break/states/round_end_state.gd b/minigames/smoke_break/states/round_end_state.gd
 --- a/minigames/smoke_break/states/round_end_state.gd
 +++ b/minigames/smoke_break/states/round_end_state.gd
-@@ -23,13 +23,62 @@ func enter(_msg: Dictionary = {}) -> void :
- 	await get_tree().create_timer(1, false).timeout
- 	var losers = owner.active_players.duplicate()
+@@ -1,6 +1,7 @@
+ extends State
  
+ @export var trolley_gun: SmokeBreak_Trolley
++var _mp8_entered: bool = false
+ 
+ func init() -> void :
+ 	pass
+@@ -11,25 +12,83 @@ func can_leave() -> bool:
+ 
+ func can_enter() -> bool:
+ 
+-	return true
++	return not _mp8_entered
+ 
+ func enter(_msg: Dictionary = {}) -> void :
+ 
++	if _mp8_entered:
++		return
++	_mp8_entered = true
++
+ 	state_time = 0.0
+ 
+ 	if not multiplayer.is_server():
+ 		return
+ 
+ 	await get_tree().create_timer(1, false).timeout
+-	var losers = owner.active_players.duplicate()
+-
 -	var score_counter: int = 3
 -	for player in owner.finished_players:
 -		if score_counter <= 0:
@@ -12,6 +37,13 @@ diff --git a/minigames/smoke_break/states/round_end_state.gd b/minigames/smoke_b
 -		owner.player_scores[player.player_presence.network_id] += 1
 -		losers.erase(player)
 -		score_counter -= 1
++	if not is_inside_tree():
++		return
++	var losers = []
++	for p in owner.active_players:
++		if is_instance_valid(p) and not p.is_queued_for_deletion():
++			losers.append(p)
++
 +	# ═══════════════════════════════════════════════════════════════════════
 +	# [MP8] 名次制算分（用户 2026-08-17 定：名次制 + 第一个抽完的额外 +1）
 +	# ═══════════════════════════════════════════════════════════════════════
@@ -50,7 +82,7 @@ diff --git a/minigames/smoke_break/states/round_end_state.gd b/minigames/smoke_b
 +	var mp8_rows := PackedStringArray()
 +	for j in owner.finished_players.size():
 +		var p = owner.finished_players[j]
-+		if p == null or not is_instance_valid(p):
++		if p == null or not is_instance_valid(p) or p.is_queued_for_deletion() or p.player_presence == null:
 +			continue
 +		var pid: int = p.player_presence.network_id
 +		if not owner.player_scores.has(pid):
@@ -70,4 +102,13 @@ diff --git a/minigames/smoke_break/states/round_end_state.gd b/minigames/smoke_b
 +	])
  
  	owner.player_scores_finalized.emit(owner.player_scores)
+ 
+@@ -46,6 +105,8 @@ func enter(_msg: Dictionary = {}) -> void :
+ 	else:
+ 
+ 		await get_tree().create_timer(3.0).timeout
++		if not is_inside_tree():
++			return
+ 
+ 	state_machine.transition_to(&"Finish")
  

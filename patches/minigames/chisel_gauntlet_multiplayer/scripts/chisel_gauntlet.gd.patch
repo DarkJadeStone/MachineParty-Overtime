@@ -19,7 +19,7 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd b/
  ]
  
  @export_category("Game Parameters")
-@@ -80,6 +88,17 @@ var round_instructions: Array[int] = []
+@@ -80,16 +88,438 @@ var round_instructions: Array[int] = []
  var submitted_solutions: Dictionary[int, Array]
  
  
@@ -37,10 +37,11 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd b/
  var shotgun_check_order: Array[int] = [0, 2, 1, 3]
  
  var first_round: bool = true
-@@ -87,9 +106,419 @@ var round_time_remaining: int
+ var round_time_remaining: int
  var spectate_positions: Array[Vector3]
  var can_submit: bool = false
- 
++var _mp8_game_ended: bool = false
++
 +
 +# [MP8] ================ 凿刻考验（ChiselGauntlet）8 人适配 ================
 +#
@@ -445,7 +446,7 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd b/
 +		player_count, player_count, " / ".join(parts)
 +	])
 +
-+
+ 
  func _ready() -> void :
  	super._ready()
  
@@ -457,7 +458,29 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd b/
  	if multiplayer.is_server():
  
  		multiplayer_synchronizer.set_multiplayer_authority(1)
-@@ -205,9 +634,21 @@ func spawn_players():
+@@ -179,9 +609,21 @@ func all_players_loaded():
+ func player_disconnected(_network_id):
+ 	super.player_disconnected(_network_id)
+ 
++	if not multiplayer.is_server():
++		return
++
+ 	remove_player_rpc.rpc(_network_id)
+ 
+ 	await get_tree().create_timer(1.0).timeout
++	if not is_inside_tree():
++		return
++
++	if not is_all_player_loaded:
++		return
++
++	if active_players.size() <= 1:
++		check_game_end()
++		return
+ 
+ 	if can_submit:
+ 		check_all_submitted()
+@@ -205,9 +647,21 @@ func spawn_players():
  			player_spawn_node.global_position, 
  			Vector3(0.0, player_rotations[counter], 0.0)
  		)
@@ -482,7 +505,7 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd b/
  		players[player_presence.network_id] = player_character
  		active_players[player_presence.network_id] = player_character
  		players_by_position[counter] = player_presence.network_id
-@@ -223,6 +664,18 @@ func spawn_players():
+@@ -223,6 +677,18 @@ func spawn_players():
  	if GameManager.local_game:
  		local_handler.set_players(players.values())
  
@@ -501,7 +524,7 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd b/
  func generate_random_cube_instructions():
  
  	var instructions: Array[int] = []
-@@ -234,12 +687,19 @@ func generate_random_cube_instructions():
+@@ -234,23 +700,43 @@ func generate_random_cube_instructions():
  
  	update_instructions_rpc.rpc(instructions)
  
@@ -519,17 +542,51 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd b/
 +	mp8_shot_rpc.rpc("desk", 2.0)
 +
  func check_all_submitted():
++	if not can_submit or _mp8_game_ended:
++		return
++	if active_players.is_empty():
++		return
++	for pid in active_players.keys():
++		if not submitted_solutions.has(pid):
++			return
  
- 	if submitted_solutions.size() == active_players.size():
-@@ -263,6 +723,21 @@ func check_game_end():
+-	if submitted_solutions.size() == active_players.size():
+-		for player in players.values():
++	can_submit = false
++	for player in players.values():
++		if is_instance_valid(player):
+ 			player.set_timer_label_text_rpc.rpc("--:--")
+ 
++	if round_timer != null:
+ 		round_timer.stop()
+-		await get_tree().create_timer(1.0).timeout
+-		state_machine.transition_to_rpc(&"RoundFinished")
++	await get_tree().create_timer(1.0).timeout
++	if not is_inside_tree() or _mp8_game_ended:
++		return
++	state_machine.transition_to_rpc(&"RoundFinished")
+ 
+ func check_game_end():
++	if _mp8_game_ended:
++		return
+ 
+ 	if active_players.size() > 1:
+ 		segments_to_remove = min(segments_to_remove + 1, max_segments_to_remove)
+@@ -261,27 +747,48 @@ func check_game_end():
+ 
+ 		if segments_to_remove == max_segments_to_remove:
  			for player in active_players.values():
- 				player.trigger_achievement_rpc.rpc()
- 
+-				player.trigger_achievement_rpc.rpc()
++				if is_instance_valid(player):
++					player.trigger_achievement_rpc.rpc()
++
 +	# [MP8] 只读日志：本轮扣分的实际数值（起手 = 总人数，淘汰时 -= 还活着的人数，
 +	# 这是全 15 个小游戏里唯一会算出负分的算分族）。**一分钱都不改。**
 +	if multiplayer.is_server() and not eliminate_players.is_empty():
 +		var outs := PackedStringArray()
 +		for network_id in eliminate_players.keys():
++			if not player_scores.has(network_id):
++				continue
 +			var nm: String = "id%d" % network_id
 +			if PlayerManager.player_presences.has(network_id):
 +				nm = String(PlayerManager.player_presences[network_id].network_name)
@@ -539,19 +596,60 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd b/
 +		print("[MP8] 凿刻考验：本轮淘汰 %d 人（扣 %d 分/人）—— %s" % [
 +			eliminate_players.size(), players_alive.size(), ", ".join(outs)
 +		])
-+
- 	for network_id in eliminate_players.keys():
- 		player_scores[network_id] -= players_alive.size()
  
-@@ -277,6 +752,7 @@ func check_game_end():
+ 	for network_id in eliminate_players.keys():
+-		player_scores[network_id] -= players_alive.size()
++		if player_scores.has(network_id):
++			player_scores[network_id] -= players_alive.size()
+ 
+ 	for network_id in eliminate_players:
+ 		players_alive.erase(network_id)
+ 
+-
+-
+-
+-
+-
++	eliminate_players.clear()
  
  	if active_players.size() <= 1:
- 
+-
++		_mp8_game_ended = true
++		can_submit = false
++		if round_timer != null:
++			round_timer.stop()
 +		_mp8_log_scores()
  		player_scores_finalized.emit(player_scores)
  		await get_tree().create_timer(1.0).timeout
- 		set_minigame_sfx_linear_volume_rpc.rpc(0.0)
-@@ -376,6 +852,22 @@ func _on_all_brief_ready():
+-		set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++		if not is_inside_tree():
++			return
++		mp8_set_sfx_linear_volume(0.0)
+ 		state_machine.transition_to_rpc.rpc(&"GameFinished")
+-		set_effects_visibility_rpc.rpc(false)
++		mp8_set_effects_visibility(false)
+ 
+ func fade_in_ambience():
+ 	for speaker_controller in ambience_speaker_controllers:
+@@ -329,9 +836,15 @@ func remove_player_rpc(_network_id: int):
+ 		active_players.erase(_network_id)
+ 		finished_players.erase(_network_id)
+ 		eliminate_players.erase(_network_id)
+-		players_by_position.erase(_network_id)
+ 
+-		player_instance.queue_free()
++		if is_instance_valid(player_instance):
++			player_instance.queue_free()
++
++	submitted_solutions.erase(_network_id)
++	players_alive.erase(_network_id)
++	for seat in players_by_position.keys():
++		if players_by_position[seat] == _network_id:
++			players_by_position.erase(seat)
+ 
+ @rpc("authority", "call_local", "reliable")
+ func update_round_timers_rpc(_round_time: int):
+@@ -376,6 +889,22 @@ func _on_all_brief_ready():
  
  func _on_player_eliminated(network_id: int):
  
@@ -574,3 +672,46 @@ diff --git a/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd b/
  	if GameManager.local_game:
  		if players.has(network_id):
  			local_handler.hide_player_tag(players.get(network_id))
+@@ -385,6 +914,11 @@ func _on_player_eliminated(network_id: int):
+ 
+ func _on_round_timer_tick():
+ 
++	if _mp8_game_ended:
++		if round_timer != null:
++			round_timer.stop()
++		return
++
+ 	round_time_remaining -= 1
+ 
+ 	if round_time_remaining > 0:
+@@ -394,8 +928,9 @@ func _on_round_timer_tick():
+ 
+ 	else:
+ 
+-		can_submit = false
+-		state_machine.transition_to_rpc(&"RoundFinished")
++		if can_submit:
++			can_submit = false
++			state_machine.transition_to_rpc(&"RoundFinished")
+ 
+ 	update_round_timers_rpc.rpc(round_time_remaining)
+ 
+@@ -408,7 +943,7 @@ func _on_player_submitted_solution(network_id, solution):
+ 			if local_handler.keyboard_player == player:
+ 				local_handler.fake_cursor.visible = false
+ 
+-	if not can_submit:
++	if not can_submit or not active_players.has(network_id):
+ 		return
+ 
+ 	submitted_solutions[network_id] = solution
+@@ -416,6 +951,9 @@ func _on_player_submitted_solution(network_id, solution):
+ 
+ func _on_submissions_validated(_correct_player_ids: Array[int], incorrect_player_ids: Array[int]):
+ 
++	if _mp8_game_ended:
++		return
++
+ 	eliminate_players.clear()
+ 
+ 	for k in active_players.keys():

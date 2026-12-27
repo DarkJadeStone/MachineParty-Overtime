@@ -1,7 +1,15 @@
 diff --git a/minigames/burn_recycle/scripts/burn_recycle.gd b/minigames/burn_recycle/scripts/burn_recycle.gd
 --- a/minigames/burn_recycle/scripts/burn_recycle.gd
 +++ b/minigames/burn_recycle/scripts/burn_recycle.gd
-@@ -62,9 +62,198 @@ var spark_ratio: float = 0.01
+@@ -52,6 +52,7 @@ var random_item_types: Array[BurnRecycleMinigame.ItemTypes]
+ 
+ var countdown_counter: int = 0
+ var queues_cleared: Array[int]
++var _mp8_waiting_queue_clear: bool = false
+ 
+ var player_scores: Dictionary[int, int]
+ var dead_players: Array[int]
+@@ -62,9 +63,198 @@ var spark_ratio: float = 0.01
  signal player_item_queues_cleared
  signal elimination_finished
  
@@ -200,7 +208,7 @@ diff --git a/minigames/burn_recycle/scripts/burn_recycle.gd b/minigames/burn_rec
  	multiplayer_synchronizer.set_multiplayer_authority(1)
  
  	if multiplayer.is_server():
-@@ -77,6 +266,11 @@ func _ready() -> void :
+@@ -77,6 +267,11 @@ func _ready() -> void :
  		player_item_queues_cleared.connect(_on_player_item_queues_cleared)
  		elimination_finished.connect(_on_elimination_finished)
  
@@ -212,7 +220,7 @@ diff --git a/minigames/burn_recycle/scripts/burn_recycle.gd b/minigames/burn_rec
  	if GameManager.local_game:
  		await get_tree().create_timer(1.0).timeout
  		local_root_node.visible = true
-@@ -164,6 +358,14 @@ func spawn_players():
+@@ -164,6 +359,14 @@ func spawn_players():
  
  	player_count = PlayerManager.player_presences.size()
  
@@ -227,7 +235,7 @@ diff --git a/minigames/burn_recycle/scripts/burn_recycle.gd b/minigames/burn_rec
  	var counter: int = 0
  	for key in PlayerManager.player_presences.keys():
  
-@@ -174,13 +376,19 @@ func spawn_players():
+@@ -174,13 +377,19 @@ func spawn_players():
  
  		player_character.set_manager_from_path_rpc.rpc(self.get_path())
  		player_character.set_player_presence.rpc(player_presence.network_id, counter)
@@ -249,19 +257,59 @@ diff --git a/minigames/burn_recycle/scripts/burn_recycle.gd b/minigames/burn_rec
  
  		player_character.item_queue_cleared.connect(_on_player_queue_cleared)
  		player_character.item_launched.connect(_on_item_launched)
-@@ -220,6 +428,11 @@ func round_finished():
- 		player.round_finished_rpc.rpc()
- 		player.show_end_score_rpc.rpc()
+@@ -207,23 +416,37 @@ func round_finished():
+ 	var highest_score: int = 0
+ 	var highest_scoring_network_id: int = -1
+ 	for player in active_players.values():
++		if not is_instance_valid(player) or player.is_queued_for_deletion() or player.player_presence == null:
++			continue
+ 		var score: int = (player.valid_burns + player.valid_recycles)
+ 		if score > highest_score:
+ 			highest_score = score
+ 			highest_scoring_network_id = player.player_presence.network_id
  
+ 	if highest_score > 0:
+-		if active_players.has(highest_scoring_network_id):
++		if active_players.has(highest_scoring_network_id) and is_instance_valid(active_players[highest_scoring_network_id]):
+ 			active_players[highest_scoring_network_id].trigger_achievement_rpc.rpc()
+ 
+-	for player in players.values():
+-		player.round_finished_rpc.rpc()
+-		player.show_end_score_rpc.rpc()
++	for player in players.values().duplicate():
++		if is_instance_valid(player) and not player.is_queued_for_deletion():
++			player.round_finished_rpc.rpc()
++			player.show_end_score_rpc.rpc()
++
 +	# [MP8] 本轮零件榜（用户 2026-08-17 夜要求）。就挂在这里 —— 原版这一行
 +	# 让每个人看自己那块记分屏的最终数，榜是同一时刻把**全场**的列出来。
 +	# 下一轮 start_new_round() 里 reset_scores_rpc 清零时，榜也一起撤掉。
 +	_mp8_score_broadcast()
-+
- 	await get_tree().create_timer(3.0).timeout
  
- 	for player in players.values():
-@@ -249,6 +462,9 @@ func check_game_end(from_disconnect: bool = false):
+ 	await get_tree().create_timer(3.0).timeout
++	if not is_inside_tree() or finished:
++		return
+ 
+-	for player in players.values():
+-		player.clear_item_queue_rpc.rpc()
++	queues_cleared.clear()
++	_mp8_waiting_queue_clear = true
++	for player in players.values().duplicate():
++		if is_instance_valid(player) and not player.is_queued_for_deletion():
++			player.clear_item_queue_rpc.rpc()
++	_mp8_check_queues_cleared()
+ 
+ func check_game_end(from_disconnect: bool = false):
+ 
+@@ -238,6 +461,7 @@ func check_game_end(from_disconnect: bool = false):
+ 			return
+ 
+ 	finished = true
++	_mp8_waiting_queue_clear = false
+ 
+ 
+ 	for i in dead_players.size():
+@@ -249,19 +473,30 @@ func check_game_end(from_disconnect: bool = false):
  
  		break
  
@@ -271,22 +319,163 @@ diff --git a/minigames/burn_recycle/scripts/burn_recycle.gd b/minigames/burn_rec
  	player_scores_finalized.emit(player_scores)
  
  	await get_tree().create_timer(2.0).timeout
-@@ -318,6 +534,11 @@ func start_new_round():
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	if not is_inside_tree():
++		return
++	mp8_set_sfx_linear_volume(0.0)
+ 
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ func eliminate_players():
++	if finished:
++		return
+ 
+ 	var players_by_score: Dictionary[int, Array]
+ 	var lowest_score: int = 9999
++	var valid_active_count: int = 0
+ 	for player in active_players.values():
++		if not is_instance_valid(player) or player.is_queued_for_deletion() or player.player_presence == null:
++			continue
++		valid_active_count += 1
+ 		var score: int = (player.valid_burns + player.valid_recycles)
+ 		if not players_by_score.has(score):
+ 			players_by_score[score] = []
+@@ -270,67 +505,95 @@ func eliminate_players():
+ 		if score < lowest_score:
+ 			lowest_score = score
+ 
++	if valid_active_count <= 1:
++		check_game_end()
++		return
++
+ 	var eliminate_network_id: int = -1
+ 	var seat_to_focus_index: int = -1
+-	if lowest_score == 0:
+-		var random_player = players_by_score[lowest_score].pick_random()
+-		var network_id = random_player.player_presence.network_id
+-		eliminate_network_id = network_id
+-		seat_to_focus_index = random_player.active_seat_index
+-		dead_players.append(network_id)
+-	elif lowest_score > 0:
+-		if players_by_score[lowest_score].size() == 1:
+-			var random_player = players_by_score[lowest_score].pop_front()
++	if players_by_score.has(lowest_score):
++		if lowest_score == 0:
++			var random_player = players_by_score[lowest_score].pick_random()
+ 			var network_id = random_player.player_presence.network_id
+ 			eliminate_network_id = network_id
+ 			seat_to_focus_index = random_player.active_seat_index
+ 			dead_players.append(network_id)
++		elif lowest_score > 0:
++			if players_by_score[lowest_score].size() == 1:
++				var random_player = players_by_score[lowest_score].pop_front()
++				var network_id = random_player.player_presence.network_id
++				eliminate_network_id = network_id
++				seat_to_focus_index = random_player.active_seat_index
++				dead_players.append(network_id)
+ 
+ 	if seat_to_focus_index >= 0:
+ 		start_camera_movement_rpc.rpc(seat_to_focus_index)
+ 		await get_tree().create_timer(1.0).timeout
++		if not is_inside_tree() or finished:
++			return
+ 		if GameManager.local_game:
+-			if players.has(eliminate_network_id):
++			if players.has(eliminate_network_id) and is_instance_valid(players[eliminate_network_id]):
+ 				local_handler.hide_player_tag(players.get(eliminate_network_id))
+-		active_players[eliminate_network_id].set_eliminated_rpc.rpc()
++		if active_players.has(eliminate_network_id) and is_instance_valid(active_players[eliminate_network_id]):
++			active_players[eliminate_network_id].set_eliminated_rpc.rpc()
+ 		remove_active_player_rpc.rpc(eliminate_network_id)
+ 
+ 	await get_tree().create_timer(2.0).timeout
++	if not is_inside_tree() or finished:
++		return
+ 
+ 	check_game_end()
+ 
+ func setup_camera_movement():
+ 	if !multiplayer.is_server(): return
+ 
+-	var lowest_scoring_player: BurnRecyclePlayer
++	var lowest_scoring_player: BurnRecyclePlayer = null
+ 	var lowest_score: int = 9999
+ 	for player in active_players.values():
++		if not is_instance_valid(player) or player.is_queued_for_deletion():
++			continue
+ 		var score: int = (player.valid_burns + player.valid_recycles)
+ 		if score < lowest_score:
+ 			lowest_score = score
+ 			lowest_scoring_player = player
+-	var seat: int = lowest_scoring_player.active_seat_index
++	if not is_instance_valid(lowest_scoring_player):
++		return
++	var _seat: int = lowest_scoring_player.active_seat_index
+ 
+ 
+ 
+ func start_new_round():
++	if finished or not is_inside_tree():
++		return
+ 
  	countdown_time = max(countdown_time - 1, min_countdown_time)
  	queues_cleared.clear()
++	_mp8_waiting_queue_clear = false
  
+-	for player in active_players.values():
+-		player.reset_scores_rpc.rpc()
 +	# [MP8] 新一轮开打，撤掉上一轮的零件榜。**必须和下面 reset_scores_rpc 同步**：
 +	# 计数一清零，榜上的数就是过期数据，留着比不显示更误导。
 +	if multiplayer.is_server() and _mp8_score_on and mp8_seats > MP8_ORIG_SEATS:
 +		_mp8_score_board_rpc.rpc(PackedInt32Array(), PackedInt32Array())
+ 
+-	for i in 3:
++	for player in active_players.values().duplicate():
++		if is_instance_valid(player) and not player.is_queued_for_deletion():
++			player.reset_scores_rpc.rpc()
+ 
+-		for network_id in active_players.keys():
+-			var player = active_players[network_id]
+-			player.add_item_rpc.rpc()
++	for i in 3:
++		if not is_inside_tree() or finished:
++			return
++		for network_id in active_players.keys().duplicate():
++			var player = active_players.get(network_id, null)
++			if is_instance_valid(player) and not player.is_queued_for_deletion():
++				player.add_item_rpc.rpc()
+ 
+ 		await get_tree().create_timer(1.0).timeout
+ 
+-	for player in active_players.values():
+-		player.set_active_rpc.rpc(true)
++	if not is_inside_tree() or finished:
++		return
++	for player in active_players.values().duplicate():
++		if is_instance_valid(player) and not player.is_queued_for_deletion():
++			player.set_active_rpc.rpc(true)
+ 
+ 	start_round_timer()
+ 
+@@ -340,10 +603,30 @@ func player_disconnected(_network_id: int):
+ 		active_players.erase(_network_id)
+ 
+ 	if players.has(_network_id):
+-		players[_network_id].queue_free()
++		if is_instance_valid(players[_network_id]):
++			players[_network_id].queue_free()
+ 		players.erase(_network_id)
+ 
++	queues_cleared.erase(_network_id)
++	if multiplayer.is_server() and _mp8_waiting_queue_clear:
++		_mp8_check_queues_cleared()
 +
- 	for player in active_players.values():
- 		player.reset_scores_rpc.rpc()
- 
-@@ -345,6 +566,19 @@ func player_disconnected(_network_id: int):
- 
  	await get_tree().create_timer(1.0).timeout
- 
++	if not is_inside_tree():
++		return
++
 +	# [MP8] T44 守卫：本局还没正式开始（有人卡在加载里，闸门未放行）。
 +	# 判据是 `active_players.size() > 1`，开局前是 0，条件为假直接穿过去结算；
 +	# `from_disconnect` 那个早退只在 >1 时才起作用，挡不住这条。
@@ -299,11 +488,22 @@ diff --git a/minigames/burn_recycle/scripts/burn_recycle.gd b/minigames/burn_rec
 +	if multiplayer.is_server() and not is_all_player_loaded:
 +		print("[MP8] 人工筛选：%d 掉线时本局还没开始，跳过收尾检查" % _network_id)
 +		return
-+
+ 
  	check_game_end(true)
  
+@@ -354,8 +637,9 @@ func start_camera_movement_rpc(_seat: int):
  
-@@ -367,6 +601,12 @@ func remove_active_player_rpc(_network_id: int):
+ 
+ 	for i in player_parent_node.get_children():
+-		var player: BurnRecyclePlayer = i
+-		player.look_at_seat(_seat)
++		if is_instance_valid(i) and not i.is_queued_for_deletion():
++			var player: BurnRecyclePlayer = i
++			player.look_at_seat(_seat)
+ 
+ @rpc("authority", "call_local", "reliable")
+ func remove_active_player_rpc(_network_id: int):
+@@ -367,6 +651,12 @@ func remove_active_player_rpc(_network_id: int):
  func update_timers_rpc(_time_remaining: int):
  	timer_label.text = "00:%s" % [str(_time_remaining).pad_zeros(2)]
  
@@ -316,7 +516,80 @@ diff --git a/minigames/burn_recycle/scripts/burn_recycle.gd b/minigames/burn_rec
  
  
  func _on_item_launched(_rotation: Vector3, _type: BurnRecycleMinigame.ItemTypes):
-@@ -448,3 +688,1384 @@ func _on_countdown_expired():
+@@ -389,6 +679,8 @@ func _on_item_launched(_rotation: Vector3, _type: BurnRecycleMinigame.ItemTypes)
+ 	)
+ 
+ 	await get_tree().create_timer(0.2).timeout
++	if not is_inside_tree():
++		return
+ 	spark_ratio = min(spark_ratio + 0.3, 1.0)
+ 
+ func _on_elimination_finished():
+@@ -397,22 +689,53 @@ func _on_elimination_finished():
+ func _on_player_item_queues_cleared():
+ 	eliminate_players()
+ 
+-func _on_player_queue_cleared(_network_id):
++func _mp8_check_queues_cleared() -> void :
++	if not multiplayer.is_server() or finished or not _mp8_waiting_queue_clear:
++		return
+ 
+-	if not queues_cleared.has(_network_id):
+-		queues_cleared.append(_network_id)
++	for i in range(queues_cleared.size() - 1, -1, -1):
++		var nid: int = queues_cleared[i]
++		if not players.has(nid) or not is_instance_valid(players[nid]) or players[nid].is_queued_for_deletion():
++			queues_cleared.remove_at(i)
+ 
+-	if queues_cleared.size() == players.keys().size():
++	var valid_player_count: int = 0
++	for nid in players.keys():
++		var p = players[nid]
++		if is_instance_valid(p) and not p.is_queued_for_deletion():
++			valid_player_count += 1
++			if not queues_cleared.has(nid):
++				return
+ 
+-		append_random_item_types(500)
+-		var random_type_byte_array: PackedByteArray
+-		for t in random_item_types:
+-			random_type_byte_array.append(t)
++	_mp8_waiting_queue_clear = false
+ 
+-		for player in active_players.values():
++	if valid_player_count <= 0 or active_players.size() <= 1:
++		if is_all_player_loaded or GameManager.local_game:
++			check_game_end(true)
++		return
++
++	append_random_item_types(500)
++	var random_type_byte_array: PackedByteArray
++	for t in random_item_types:
++		random_type_byte_array.append(t)
++
++	for player in active_players.values():
++		if is_instance_valid(player) and not player.is_queued_for_deletion():
+ 			player.set_random_type_array_rpc.rpc(random_type_byte_array)
+ 
+-		player_item_queues_cleared.emit()
++	player_item_queues_cleared.emit()
++
++func _on_player_queue_cleared(_network_id):
++
++	if not players.has(_network_id):
++		return
++
++	if not queues_cleared.has(_network_id):
++		queues_cleared.append(_network_id)
++
++	if not _mp8_waiting_queue_clear:
++		_mp8_waiting_queue_clear = true
++
++	_mp8_check_queues_cleared()
+ 
+ func _on_round_timer_timeout():
+ 
+@@ -448,3 +771,1384 @@ func _on_countdown_expired():
  	start_round_timer()
  
  	state_machine.transition_to_rpc.rpc(&"Play")

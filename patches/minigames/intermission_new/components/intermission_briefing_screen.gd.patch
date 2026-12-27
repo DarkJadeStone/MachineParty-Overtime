@@ -1,7 +1,28 @@
 diff --git a/minigames/intermission_new/components/intermission_briefing_screen.gd b/minigames/intermission_new/components/intermission_briefing_screen.gd
 --- a/minigames/intermission_new/components/intermission_briefing_screen.gd
 +++ b/minigames/intermission_new/components/intermission_briefing_screen.gd
-@@ -124,6 +124,361 @@ func _ready() -> void :
+@@ -75,6 +75,20 @@ var is_ready: bool = false
+ var active: bool = false
+ var players_ready: Dictionary[int, bool]
+ 
++# Online consent belongs to one host-owned page/participant roster. The local
++# desired toggle is deliberately separate from the confirmed snapshot.
++const _mp8_brief_PREPARING: int = 0
++const _mp8_brief_OPEN: int = 1
++const _mp8_brief_CLOSED: int = 2
++var _mp8_brief_epoch: int = 0
++var _mp8_brief_phase: int = _mp8_brief_CLOSED
++var _mp8_brief_roster: Array[int] = []
++var _mp8_brief_painted_state: Dictionary[int, bool] = {}
++var _mp8_brief_presentation_serial: int = 0
++var _mp8_brief_reveal_finished: bool = false
++var _mp8_brief_auto_ready_text: String = ""
++var _mp8_brief_auto_ready_text_saved: bool = false
++
+ var active_pages_content: Array[String]
+ var active_pages_headers: Array[String]
+ var active_page_index: int
+@@ -124,6 +138,361 @@ func _ready() -> void :
  
  	Globals.locale_changed.connect(debug_update)
  
@@ -363,7 +384,50 @@ diff --git a/minigames/intermission_new/components/intermission_briefing_screen.
  func debug_update():
  	update_page_number_visuals()
  	update_page_content()
-@@ -212,6 +567,16 @@ func set_user_container_info():
+@@ -146,6 +515,19 @@ func reset_briefing_rpc(
+ 	_current_game_count: int, 
+ 	_total_game_count: int, 
+ ):
++	_mp8_brief_presentation_serial += 1
++	_mp8_brief_reveal_finished = false
++	_mp8_brief_cancel_auto_ready()
++	_mp8_auto_ready_done = false
++	active = false
++	ready_button_press_allowed = false
++	bc_ready.active = false
++	bc_page_left.active = false
++	bc_page_right.active = false
++	button_ready.visible = false
++	if not GameManager.local_game and multiplayer.is_server():
++		_mp8_brief_begin_epoch(_mp8_brief_PREPARING)
++		_mp8_brief_publish()
+ 
+ 	games_played = _current_game_count
+ 	total_games = _total_game_count
+@@ -167,8 +549,10 @@ func reset_briefing_rpc(
+ 	sort_user_containers_by_score()
+ 
+ func update_progess_elements():
+-
++	var presentation_serial: int = _mp8_brief_presentation_serial
+ 	await get_tree().create_timer(0.5).timeout
++	if not _mp8_brief_presentation_current(presentation_serial):
++		return
+ 
+ 	var progressed_current = min(games_played + 1, total_games)
+ 
+@@ -199,8 +583,8 @@ func set_user_container_info():
+ 			var user_name = intermission_manager.get_user_name_from_network_id(active_total_score_by_network_id.keys()[counter])
+ 			uc.set_user_data(user_score, user_name)
+ 			uc.user_network_id = active_total_score_by_network_id.keys()[counter]
+-			uc.user_ready = false
+-			if multiplayer.is_server():
++			if GameManager.local_game:
++				uc.user_ready = false
+ 				players_ready[uc.user_network_id] = false
+ 		else:
+ 			if multiplayer.is_server():
+@@ -212,6 +596,16 @@ func set_user_container_info():
  
  func _physics_process(_delta: float) -> void :
  
@@ -380,7 +444,77 @@ diff --git a/minigames/intermission_new/components/intermission_briefing_screen.
  	if not GameManager.game_focused:
  		return
  
-@@ -352,6 +717,8 @@ func show_briefing_screen():
+@@ -286,20 +680,7 @@ func set_ready_button_disabled(_disabled: bool):
+ 
+ 	if GameManager.local_game:
+ 		return
+-
+-	if button_ready.disabled == _disabled:
+-		return
+-
+-	if Globals.allow_singleplayer:
+-
+-		button_ready.disabled = false
+-		bc_ready.active = true
+-		bc_ready.custom_ui_target.visible = true
+-		return
+-
+-	button_ready.disabled = _disabled
+-	bc_ready.active = not _disabled
+-	bc_ready.custom_ui_target.visible = not _disabled
++	_mp8_brief_refresh_input()
+ 
+ func check_ready_button_cooldown():
+ 
+@@ -308,7 +689,10 @@ func check_ready_button_cooldown():
+ 		if ready_button_cooldown_counter > ready_button_cooldown_time:
+ 			ready_button_on_cooldown = false
+ 			ready_button_cooldown_counting = false
+-			bc_ready.active = true
++			if GameManager.local_game:
++				bc_ready.active = active
++			else:
++				_mp8_brief_refresh_input()
+ 
+ func play_show_ready_button_sound():
+ 	speaker_show_ready.play()
+@@ -325,13 +709,28 @@ func setup(_active_total_score_by_network_id: Dictionary[int, int]):
+ 		set_custom_game_check_rpc.rpc(GameManager.custom_game)
+ 
+ func show_briefing_screen():
++	if not GameManager.local_game:
++		if _mp8_brief_phase == _mp8_brief_CLOSED:
++			return
++		if multiplayer.is_server():
++			_mp8_brief_reconcile_roster()
++			_mp8_brief_phase = _mp8_brief_OPEN
++			_mp8_brief_publish()
++	_mp8_brief_presentation_serial += 1
++	var presentation_serial: int = _mp8_brief_presentation_serial
++	_mp8_brief_reveal_finished = false
++	ready_button_press_allowed = false
++	bc_ready.active = false
+ 	brief_controls_container.visible = false
+ 
+ 	active = true
+-	players_ready = {}
+-	all_ready = false
++	if GameManager.local_game:
++		players_ready = {}
++		all_ready = false
+ 
+ 	intermission_manager.game.can_check_for_connect_requests = true
++	if multiplayer.is_server() and intermission_manager.game.has_method("_mp8_session_drain_deferred_mid_joins"):
++		intermission_manager.game._mp8_session_drain_deferred_mid_joins()
+ 
+ 	setup(intermission_manager.game.total_score_by_network_id)
+ 	set_briefing_screen_info(intermission_manager.next_minigame_identifier)
+@@ -349,9 +748,13 @@ func show_briefing_screen():
+ 		scaler.lerp_scale()
+ 	speaker_servo3.play()
+ 	await get_tree().create_timer(1.45, false).timeout
++	if not _mp8_brief_presentation_current(presentation_serial):
++		return
  	show_score_nodes()
  	set_briefing_screen_button_disabled(false)
  
@@ -389,10 +523,26 @@ diff --git a/minigames/intermission_new/components/intermission_briefing_screen.
  	update_progess_elements()
  
  	if multiplayer.is_server():
-@@ -391,6 +758,18 @@ func show_briefing_screen():
- 	ready_button_parent.modulate.a = 1
- 	is_ready = false
+@@ -380,6 +783,7 @@ func show_briefing_screen():
+ 		CursorManager.set_cursor(true, false)
+ 		CursorManager.set_mouse_mode(Input.MouseMode.MOUSE_MODE_VISIBLE)
  
++	_mp8_brief_reveal_finished = true
+ 	ready_button_press_allowed = true
+ 	anim_page_button_blinking.play("flicker page buttons")
+ 	bc_ready.active = true
+@@ -388,8 +792,25 @@ func show_briefing_screen():
+ 	button_page_left.visible = true
+ 	bc_page_right.active = true
+ 	button_page_right.visible = true
+-	ready_button_parent.modulate.a = 1
+-	is_ready = false
++	if GameManager.local_game:
++		is_ready = false
++	ready_button_parent.modulate.a = 0.2 if is_ready else 1.0
++	if not GameManager.local_game:
++		_mp8_brief_refresh_input()
++
 +	_mp8_auto_ready_done = false  # [MP8] 新一次显示，重新武装自动准备
 +
 +	# [MP8] 顺带把准备按钮的冷却清干净。原版从不在这里重置它 ——
@@ -404,11 +554,390 @@ diff --git a/minigames/intermission_new/components/intermission_briefing_screen.
 +		ready_button_on_cooldown = false
 +		ready_button_cooldown_counting = false
 +		ready_button_cooldown_counter = 0
-+
++		if not GameManager.local_game:
++			_mp8_brief_refresh_input()
+ 
  	if not Globals.settings.get("original_finished", false) && not GameManager.pagination_highlight_shown:
  		if GameManager.local_game:
+@@ -398,6 +819,8 @@ func show_briefing_screen():
+ 		if not is_inside_tree():
  			return
-@@ -872,6 +1251,128 @@ func _on_unpaused():
+ 		await get_tree().create_timer(1.5, false).timeout
++		if not _mp8_brief_presentation_current(presentation_serial):
++			return
+ 		anim_pagination_highlight.play("show")
+ 
+ func update_briefing_screen():
+@@ -423,7 +846,7 @@ func set_briefing_screen_button_disabled(_disabled: bool):
+ 			button.disabled = false
+ 
+ func set_briefing_screen_info(minigame_identifier: Globals.MinigameIdentifier):
+-
++	var presentation_serial: int = _mp8_brief_presentation_serial
+ 	var brief_page_contents: Array[String] = []
+ 	var brief_header_contents: Array[String] = []
+ 	var minigame_briefing_info: Intermission_IconResource = null
+@@ -441,6 +864,8 @@ func set_briefing_screen_info(minigame_identifier: Globals.MinigameIdentifier):
+ 		c.free()
+ 
+ 	await get_tree().physics_frame
++	if not _mp8_brief_presentation_current(presentation_serial):
++		return
+ 
+ 
+ 	if minigame_briefing_info:
+@@ -532,9 +957,11 @@ func update_page_number_visuals():
+ 	intermission_manager.picker.check_if_locale_requires_vertical_adjustment()
+ 
+ func show_score_nodes():
+-
++	var presentation_serial: int = _mp8_brief_presentation_serial
+ 	var counter_speaker = 0
+ 	for node in score_container_nodes:
++		if not _mp8_brief_presentation_current(presentation_serial):
++			return
+ 		node.show_container()
+ 		speakers_show_player_card[counter_speaker].play()
+ 		counter_speaker += 1
+@@ -543,7 +970,10 @@ func show_score_nodes():
+ 		await get_tree().create_timer(0.12, false).timeout
+ 
+ func hide_score_nodes():
++	var presentation_serial: int = _mp8_brief_presentation_serial
+ 	for node in score_container_nodes:
++		if presentation_serial != _mp8_brief_presentation_serial:
++			return
+ 		node.hide_container()
+ 		if not is_inside_tree():
+ 			return
+@@ -560,8 +990,8 @@ func show_user_info():
+ 			var user_name = intermission_manager.get_user_name_from_network_id(active_total_score_by_network_id.keys()[counter])
+ 			uc.set_user_data(user_score, user_name)
+ 			uc.user_network_id = active_total_score_by_network_id.keys()[counter]
+-			uc.user_ready = false
+-			if multiplayer.is_server():
++			if GameManager.local_game:
++				uc.user_ready = false
+ 				players_ready[uc.user_network_id] = false
+ 		else:
+ 
+@@ -609,6 +1039,13 @@ func sort_user_containers_by_score():
+ 
+ 	for i in user_container_array.size():
+ 		score_container_nodes[i] = user_container_array[i]
++	_mp8_brief_paint_ready()
++
++
++
++
++
++
+ 
+ 
+ 
+@@ -635,23 +1072,155 @@ func sort_user_containers_by_score():
+ 
+ 
+ 
++func _mp8_brief_current_roster() -> Array[int]:
++	var roster: Array[int] = []
++	for id in PlayerManager.player_presences.keys():
++		if id > 0:
++			roster.append(id)
++	roster.sort()
++	return roster
+ 
++func _mp8_brief_begin_epoch(phase: int) -> void:
++	_mp8_brief_epoch += 1
++	_mp8_brief_phase = phase
++	_mp8_brief_roster = _mp8_brief_current_roster()
++	players_ready.clear()
++	for id in _mp8_brief_roster:
++		players_ready[id] = false
++	all_ready = false
++	is_ready = false
++	_mp8_brief_painted_state.clear()
++	ready_button_parent.modulate.a = 1.0
++	_mp8_brief_paint_ready()
++	_mp8_brief_refresh_input()
++
++func _mp8_brief_reconcile_roster() -> void:
++	if _mp8_brief_phase != _mp8_brief_CLOSED and _mp8_brief_current_roster() != _mp8_brief_roster:
++		_mp8_brief_begin_epoch(_mp8_brief_phase)
+ 
++func _mp8_brief_publish() -> void:
++	if GameManager.local_game or not multiplayer.is_server():
++		return
++	_mp8_brief_sync_rpc.rpc(_mp8_brief_epoch, _mp8_brief_phase, _mp8_brief_roster, players_ready)
+ 
++@rpc("authority", "call_local", "reliable")
++func _mp8_brief_sync_rpc(epoch: int, phase: int, roster: Array, state: Dictionary) -> void:
++	if GameManager.local_game:
++		return
++	var sender: int = multiplayer.get_remote_sender_id()
++	if sender != 0 and sender != get_multiplayer_authority():
++		return
++	if not multiplayer.is_server() and sender != get_multiplayer_authority():
++		return
++	if epoch < _mp8_brief_epoch or phase < _mp8_brief_PREPARING or phase > _mp8_brief_CLOSED:
++		return
++	var normalized_roster: Array[int] = []
++	var normalized_state: Dictionary[int, bool] = {}
++	for id in roster:
++		if not id is int or id <= 0 or normalized_roster.has(id) or not state.get(id) is bool:
++			return
++		normalized_roster.append(id)
++		normalized_state[id] = state[id]
++	if state.size() != normalized_roster.size():
++		return
++	normalized_roster.sort()
++	if epoch > _mp8_brief_epoch:
++		is_ready = normalized_state.get(multiplayer.get_unique_id(), false)
++		_mp8_brief_painted_state.clear()
++	_mp8_brief_epoch = epoch
++	_mp8_brief_phase = phase
++	_mp8_brief_roster = normalized_roster
++	players_ready = normalized_state
++	# Same-epoch snapshots confirm cards, never overwrite a newer local choice.
++	ready_button_parent.modulate.a = 0.2 if is_ready else 1.0
++	_mp8_brief_paint_ready()
++	_mp8_brief_refresh_input()
++
++@rpc("any_peer", "call_remote", "reliable")
++func _mp8_brief_request_rpc(epoch: int, desired_ready: bool) -> void:
++	if GameManager.local_game or not multiplayer.is_server():
++		return
++	_mp8_brief_set_host(epoch, multiplayer.get_remote_sender_id(), desired_ready)
+ 
++func _mp8_brief_set_host(epoch: int, player_id: int, desired_ready: bool) -> void:
++	if GameManager.local_game or not multiplayer.is_server():
++		return
++	if epoch != _mp8_brief_epoch or _mp8_brief_phase != _mp8_brief_OPEN:
++		return
++	if not _mp8_brief_roster.has(player_id) or not PlayerManager.player_presences.has(player_id):
++		return
++	if not NetworkManager.active_backend.connected_players.has(player_id):
++		return
++	if _mp8_brief_current_roster() != _mp8_brief_roster:
++		return
++	if players_ready.get(player_id, false) == desired_ready:
++		return
++	players_ready[player_id] = desired_ready
++	# check_all_ready commits CLOSED before any signal or hide. Publish the
++	# ordinary OPEN confirmation only if that check did not close the gate.
++	check_all_ready()
++	if _mp8_brief_phase == _mp8_brief_OPEN:
++		_mp8_brief_publish()
++
++func _mp8_brief_paint_ready() -> void:
++	for uc in user_container_array:
++		var id: int = uc.user_network_id
++		var normal: bool = uc.state == Intermission_UserContainer_2D.ContainerState.Normal
++		var confirmed: bool = normal and players_ready.get(id, false)
++		uc.user_ready = confirmed
++		if normal and _mp8_brief_painted_state.get(id, false) != confirmed:
++			uc.speaker_ready.pitch_scale = 2.0 if confirmed else 1.6
++			uc.speaker_ready.play()
++		if normal:
++			_mp8_brief_painted_state[id] = confirmed
++
++func _mp8_brief_presentation_current(serial: int) -> bool:
++	return is_inside_tree() and active and serial == _mp8_brief_presentation_serial
++
++func _mp8_brief_can_ready() -> bool:
++	return active and _mp8_brief_reveal_finished and _mp8_brief_phase == _mp8_brief_OPEN and _mp8_brief_roster.has(multiplayer.get_unique_id()) and (Globals.allow_singleplayer or _mp8_brief_roster.size() >= 2)
++
++func _mp8_brief_refresh_input() -> void:
++	if GameManager.local_game:
++		return
++	ready_button_press_allowed = _mp8_brief_can_ready()
++	button_ready.disabled = not ready_button_press_allowed
++	bc_ready.active = ready_button_press_allowed and not ready_button_on_cooldown
++	bc_ready.custom_ui_target.visible = ready_button_press_allowed
+ 
++func _mp8_brief_cancel_auto_ready() -> void:
++	_mp8_auto_ready_running = false
++	if _mp8_brief_auto_ready_text_saved and label_ready_button:
++		label_ready_button.text = _mp8_brief_auto_ready_text
++	_mp8_brief_auto_ready_text_saved = false
+ 
+ func check_all_ready():
+ 
+ 	if all_ready:
+ 		return
++	if not GameManager.local_game:
++		if not multiplayer.is_server() or _mp8_brief_phase != _mp8_brief_OPEN:
++			return
++		if _mp8_brief_roster.is_empty() or not _mp8_brief_roster.has(get_multiplayer_authority()):
++			return
++		if not Globals.allow_singleplayer and _mp8_brief_roster.size() < 2:
++			return
++		if _mp8_brief_current_roster() != _mp8_brief_roster or players_ready.size() != _mp8_brief_roster.size():
++			return
++		for id in _mp8_brief_roster:
++			if not players_ready.get(id, false) or not NetworkManager.active_backend.connected_players.has(id):
++				return
++	else:
++		if players_ready.is_empty():
++			return
+ 
+ 	for player_ready in players_ready.values():
+ 		if !player_ready:
+ 			return
+ 
+ 	all_ready = true
+-	all_players_ready.emit()
++	_mp8_brief_phase = _mp8_brief_CLOSED
++	ready_button_press_allowed = false
+ 
+ 	bc_page_left.active = false
+ 	bc_page_right.active = false
+@@ -659,17 +1228,24 @@ func check_all_ready():
+ 
+ 	if multiplayer.is_server():
+ 		intermission_manager.game.can_check_for_connect_requests = false
++	if not GameManager.local_game:
++		_mp8_brief_publish()
++	all_players_ready.emit()
+ 
+ 	hide_briefing_screen_rpc.rpc()
+ 
+ func update_players():
+ 
+-	reset_ready_players_rpc.rpc()
++	if GameManager.local_game:
++		reset_ready_players_rpc()
++	var presentation_serial: int = _mp8_brief_presentation_serial
+ 
+ 	if active:
+ 		reset_player_positions()
+ 		sort_user_containers_by_score()
+ 		for i in user_container_array.size():
++			if not _mp8_brief_presentation_current(presentation_serial):
++				return
+ 			var user_container = user_container_array[i]
+ 			user_container.show_container()
+ 			speakers_show_player_card[i].play()
+@@ -697,9 +1273,18 @@ func synchronize_scores_rpc(_active_total_score_by_network_id: Dictionary[int, i
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func update_player_data_rpc(player_scores: Dictionary):
++	if not GameManager.local_game:
++		var sender: int = multiplayer.get_remote_sender_id()
++		if sender != 0 and sender != get_multiplayer_authority():
++			return
++		if not multiplayer.is_server() and sender != get_multiplayer_authority():
++			return
++		if multiplayer.is_server():
++			_mp8_brief_reconcile_roster()
++			_mp8_brief_publish()
+ 	var player_presences = PlayerManager.player_presences.values()
+ 
+-	active_total_score_by_network_id = player_scores
++	active_total_score_by_network_id.assign(player_scores)
+ 	for i in user_container_array.size():
+ 		var uc = user_container_array[i]
+ 		uc.hide_container()
+@@ -716,9 +1301,14 @@ func update_player_data_rpc(player_scores: Dictionary):
+ 				uc.set_empty()
+ 
+ 	update_players()
++	# A refresh may happen before this peer has begun showing the page.
++	# Reassignment is presentation only and always repaints the current snapshot.
++	sort_user_containers_by_score()
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func reset_ready_players_rpc():
++	if not GameManager.local_game:
++		return
+ 	players_ready.clear()
+ 
+ 	is_ready = false
+@@ -726,15 +1316,17 @@ func reset_ready_players_rpc():
+ 
+ 	for uc in user_container_array:
+ 		uc.user_ready = false
+-		if uc.user_network_id > 0:
++		if uc.state == Intermission_UserContainer_2D.ContainerState.Normal:
+ 			players_ready[uc.user_network_id] = false
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func set_ready_rpc(_network_id: int, _is_ready: bool):
++	if not GameManager.local_game:
++		return
+ 
+ 	players_ready[_network_id] = _is_ready
+ 	for i in user_container_array:
+-		if i.user_network_id == _network_id:
++		if i.user_network_id == _network_id and i.state == Intermission_UserContainer_2D.ContainerState.Normal:
+ 			i.user_ready = _is_ready
+ 			if _is_ready:
+ 				i.speaker_ready.pitch_scale = 2
+@@ -748,6 +1340,22 @@ func set_ready_rpc(_network_id: int, _is_ready: bool):
+ 
+ @rpc("authority", "call_local", "reliable")
+ func hide_briefing_screen_rpc():
++	_mp8_brief_presentation_serial += 1
++	var presentation_serial: int = _mp8_brief_presentation_serial
++	_mp8_brief_reveal_finished = false
++	_mp8_brief_cancel_auto_ready()
++	ready_button_press_allowed = false
++	bc_ready.active = false
++	bc_page_left.active = false
++	bc_page_right.active = false
++	active = false
++	if not GameManager.local_game:
++		var was_open: bool = _mp8_brief_phase != _mp8_brief_CLOSED
++		_mp8_brief_phase = _mp8_brief_CLOSED
++		_mp8_brief_refresh_input()
++		if was_open and multiplayer.is_server():
++			intermission_manager.game.can_check_for_connect_requests = false
++			_mp8_brief_publish()
+ 
+ 	if not intermission_manager.is_glitched_minigame():
+ 
+@@ -780,17 +1388,23 @@ func hide_briefing_screen_rpc():
+ 	speaker_transition_out.volume_linear = db_to_linear(sc_transition_out.original_volume_db)
+ 	speaker_transition_out.play()
+ 	await get_tree().create_timer(0.4, false).timeout
++	if presentation_serial != _mp8_brief_presentation_serial or not is_inside_tree():
++		return
+ 	intermission_manager.picker.minigame_viewfinder_anim.play("hide")
+ 	anim_brief_screen.play("hide brief screen")
+ 	hide_score_nodes()
+ 	if not is_inside_tree():
+ 		return
+ 	await get_tree().create_timer(0.4, false).timeout
++	if presentation_serial != _mp8_brief_presentation_serial or not is_inside_tree():
++		return
+ 	anim_console_transition_text.play("show text")
+ 	intermission_manager.cutscene_intro.anim_env.play("set env to intermission screen instant")
+ 	if not is_inside_tree():
+ 		return
+ 	await get_tree().create_timer(2, false).timeout
++	if presentation_serial != _mp8_brief_presentation_serial or not is_inside_tree():
++		return
+ 	speaker_transition_out.stop()
+ 	intermission_manager.set_intermission_viewport_screen(false)
+ 	MusicManager.filter_controller.begin_shift(MusicManager.filter_controller.effect_low_pass.cutoff_hz, 20000, 20)
+@@ -798,12 +1412,15 @@ func hide_briefing_screen_rpc():
+ 	if not is_inside_tree():
+ 		return
+ 	await get_tree().create_timer(0.3, false).timeout
++	if presentation_serial != _mp8_brief_presentation_serial or not is_inside_tree():
++		return
+ 	brief_controls_container.visible = false
+ 
+ 	if multiplayer.is_server():
+ 		intermission_manager.game._on_minigame_pick_finished(intermission_manager.game.session_next_minigame_index)
+ 
+-	intermission_manager.reset_environment_rpc.rpc()
++	if intermission_manager.has_method("reset_environment_rpc"):
++		intermission_manager.reset_environment_rpc()
+ 	intermission_manager.set_default_env()
+ 
+ 
+@@ -872,7 +1489,139 @@ func _on_unpaused():
  		CursorManager.set_mouse_mode(Input.MouseMode.MOUSE_MODE_VISIBLE)
  		CursorManager.set_cursor(true, true)
  
@@ -488,6 +1017,8 @@ diff --git a/minigames/intermission_new/components/intermission_briefing_screen.
 +		return
 +	if not ready_button_press_allowed:
 +		return
++	if not GameManager.local_game and not _mp8_brief_can_ready():
++		return
 +	if button_ready == null or not button_ready.visible:
 +		return
 +	if is_ready:
@@ -498,14 +1029,17 @@ diff --git a/minigames/intermission_new/components/intermission_briefing_screen.
 +
 +
 +func _mp8_auto_ready_countdown() -> void :
++	var presentation_serial: int = _mp8_brief_presentation_serial
 +
 +	var base_text: String = ""
 +	if label_ready_button:
 +		base_text = label_ready_button.text
++	_mp8_brief_auto_ready_text = base_text
++	_mp8_brief_auto_ready_text_saved = true
 +
 +	for remaining in range(MP8_AUTO_READY_SECONDS, 0, -1):
 +
-+		if not is_inside_tree():
++		if not _mp8_brief_presentation_current(presentation_serial):
 +			_mp8_auto_ready_running = false
 +			return
 +		# 人先手动按了就让人说了算，别再自动按一次把它按回未准备
@@ -516,9 +1050,12 @@ diff --git a/minigames/intermission_new/components/intermission_briefing_screen.
 +			label_ready_button.text = "%s (%d)" % [base_text, remaining]
 +
 +		await get_tree().create_timer(1.0, false).timeout
++		if not _mp8_brief_presentation_current(presentation_serial):
++			return
 +
 +	if label_ready_button:
 +		label_ready_button.text = base_text
++	_mp8_brief_auto_ready_text_saved = false
 +
 +	_mp8_auto_ready_running = false
 +
@@ -535,5 +1072,19 @@ diff --git a/minigames/intermission_new/components/intermission_briefing_screen.
 +
 +
  func _on_ready_button_pressed():
++	if not GameManager.local_game and not _mp8_brief_can_ready():
++		return
  
  	if ready_button_on_cooldown:
+ 		return
+@@ -888,4 +1637,9 @@ func _on_ready_button_pressed():
+ 	else:
+ 		ready_button_parent.modulate.a = 1
+ 
+-	set_ready_rpc.rpc(multiplayer.get_unique_id(), is_ready)
++	if GameManager.local_game:
++		set_ready_rpc(multiplayer.get_unique_id(), is_ready)
++	elif multiplayer.is_server():
++		_mp8_brief_set_host(_mp8_brief_epoch, multiplayer.get_unique_id(), is_ready)
++	else:
++		_mp8_brief_request_rpc.rpc_id(1, _mp8_brief_epoch, is_ready)

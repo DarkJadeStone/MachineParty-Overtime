@@ -66,7 +66,7 @@ Write-Host "Probe logs: $out / $err"
 #   我们要抓的 `global_transform`（Minigame 是 Node 不是 Node3D）正属于后者。
 # `Steam` / `SteamMultiplayerPeer` 是 Steam GDExtension 的单例，headless 探针没加载，
 #   与补丁无关，单独滤掉。
-$lines = (Get-Content $err -Raw) -split "`r?`n"
+$lines = (Get-Content -LiteralPath $err -Raw -Encoding UTF8) -split "`r?`n"
 $current = "?"
 $scope = @{}
 $baseBroken = @{}

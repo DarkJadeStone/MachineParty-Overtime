@@ -107,7 +107,32 @@ diff --git a/minigames/manufacture_gun/components/player/scripts/manufacture_gun
  
  @rpc("any_peer", "call_local", "reliable")
  func gun_shot_rpc():
-@@ -451,7 +514,11 @@ func kill_rpc(_killer_network_id: int):
+@@ -409,6 +472,17 @@ func gun_shot_rpc():
+ 	smoke_particles.get_parent().remove_child(smoke_particles)
+ 	game_instance.add_child(smoke_particles)
+ 	smoke_particles.global_position = pos_particles
++	smoke_particles.finished.connect(smoke_particles.queue_free, CONNECT_ONE_SHOT)
++	var smoke_fallback_sec: float = (
++		smoke_particles.lifetime * (2.0 - clampf(smoke_particles.explosiveness, 0.0, 1.0))
++		/ maxf(smoke_particles.speed_scale, 0.01)
++	) + 0.5
++	var smoke_cleanup_timer := Timer.new()
++	smoke_cleanup_timer.one_shot = true
++	smoke_cleanup_timer.wait_time = smoke_fallback_sec
++	smoke_cleanup_timer.autostart = true
++	smoke_cleanup_timer.timeout.connect(smoke_particles.queue_free, CONNECT_ONE_SHOT)
++	smoke_particles.add_child(smoke_cleanup_timer)
+ 	smoke_particles.emitting = true
+ 
+ 	anim_smoke_emitter_after_fire.play("RESET")
+@@ -446,12 +520,18 @@ func finished_rpc():
+ @rpc("any_peer", "call_local", "reliable")
+ func kill_rpc(_killer_network_id: int):
+ 
++	if not active:
++		return
+ 
+ 	if multiplayer.get_unique_id() == player_presence.network_id:
  		try_drop_item()
  
  	anim_handler.got_shot()
@@ -120,7 +145,16 @@ diff --git a/minigames/manufacture_gun/components/player/scripts/manufacture_gun
  	loose_hat_rpc()
  
  	var blood_decal: Node3D = blood_decal_instance.instantiate()
-@@ -514,6 +581,50 @@ func teleport_rpc(_position: Vector3, _rotation: Vector3):
+@@ -468,6 +548,8 @@ func kill_rpc(_killer_network_id: int):
+ 	player_name_label.visible = false
+ 
+ 	await get_tree().create_timer(3.0).timeout
++	if not is_inside_tree():
++		return
+ 
+ 	dead.emit(player_presence.network_id, _killer_network_id)
+ 
+@@ -514,6 +596,50 @@ func teleport_rpc(_position: Vector3, _rotation: Vector3):
  	visuals.global_rotation = _rotation
  
  
