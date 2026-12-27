@@ -1380,7 +1380,7 @@ diff --git a/minigames/junk_platform/scripts/junk_platform.gd b/minigames/junk_p
  	check_game_end()
  
  
-@@ -150,21 +1447,60 @@ func check_game_end():
+@@ -150,31 +1447,78 @@ func check_game_end():
  		return
  
  	if active_players.size() > 1:
@@ -1442,9 +1442,14 @@ diff --git a/minigames/junk_platform/scripts/junk_platform.gd b/minigames/junk_p
 +	])
 +
  	await get_tree().create_timer(2.0).timeout
- 	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	mp8_set_sfx_linear_volume(0.0)
  
-@@ -175,6 +1511,14 @@ func check_game_end():
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ 
  
  @rpc("any_peer", "call_remote", "reliable")
  func rotate_camera_rpc(_rotation: float):

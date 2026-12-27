@@ -1,7 +1,7 @@
 diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_player.gd b/minigames/spine_breaker/components/player/scripts/spine_breaker_player.gd
 --- a/minigames/spine_breaker/components/player/scripts/spine_breaker_player.gd
 +++ b/minigames/spine_breaker/components/player/scripts/spine_breaker_player.gd
-@@ -42,6 +42,26 @@ var has_spine_breaker: bool = false
+@@ -42,6 +42,34 @@ var has_spine_breaker: bool = false
  var movement_input: Vector3
  var spine_breaker_device: SpineBreakerDevice
  
@@ -21,6 +21,14 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
 +# 光靠服务器的 attached_to 反查不行，状态机只在服务器转，客户端那份是空的）。
 +var mp8_current_device: SpineBreakerDevice = null
 +
++# [MP8] attach_delay 计时代数与服务端时钟容差：
++#   1. 防止连续被扑时旧的 attach_delay 定时器唤醒把新一次附着的 can_act 提前解锁；
++#   2. 防止主机偶发掉帧 / 定时器相位滞后 1~2 帧时，客机正常到期后发来的扔 RPC 被服务端静默吞掉。
++const MP8_ATTACH_GRACE_MSEC: int = 120
++var _mp8_attach_token: int = 0
++var _mp8_attach_started_msec: int = 0
++var _mp8_in_attach_delay: bool = false
++
 +# [MP8] 染过色的面：[[MeshInstance3D, 面号, 染之前那个面上的覆盖材质], ...]
 +# 记"之前是什么"而不是"清成 null"，见 mp8_set_visual_tint 里的理由。
 +var _mp8_tinted: Array = []
@@ -28,7 +36,7 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
  var kicking: bool = false
  var kick_progress: float = 0.0
  var kick_timeout: float = 0.0
-@@ -55,6 +75,95 @@ var footstep_counter = 0
+@@ -55,6 +83,95 @@ var footstep_counter = 0
  signal spine_broken()
  signal emit_died(network_id)
  
@@ -124,7 +132,7 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
  func _ready() -> void :
  
  	spine_breaker_visual.visible = false
-@@ -63,10 +172,11 @@ func _ready() -> void :
+@@ -63,10 +180,11 @@ func _ready() -> void :
  
  func _process(_delta: float) -> void :
  
@@ -138,7 +146,7 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
  		)
  
  	if not active:
-@@ -87,8 +197,8 @@ func _process(_delta: float) -> void :
+@@ -87,8 +205,8 @@ func _process(_delta: float) -> void :
  			return
  
  		movement_input = Vector3(
@@ -149,10 +157,24 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
  			DynamicInput.get_axis(player_presence.device_id, "up", "down")
  		).rotated(Vector3.UP, deg_to_rad(scene_rotation))
  
-@@ -138,8 +248,29 @@ func update_throwing(_delta: float):
+@@ -138,15 +256,44 @@ func update_throwing(_delta: float):
  	if not has_spine_breaker:
  		return
  
+-	if wall_raycast.is_colliding():
++	if player_presence == null:
+ 		return
+ 
+-	if GameManager.local_game and player_presence and not player_presence.local_controller_connected:
++	if GameManager.local_game and not player_presence.local_controller_connected:
+ 		return
+ 
+-	if DynamicInput.is_action_just_released(player_presence.device_id, "action_1"):
+-		throw_spine_breaker_rpc.rpc()
+-		kick_timeout = 0.2
++	if not DynamicInput.is_action_just_released(player_presence.device_id, "action_1"):
++		return
++
 +	# ═══════ [MP8] 2026-08-19 修：这道「防止对着墙扔」的检测把人和机器也当成了墙 ═══════
 +	#
 +	# 用户实机报的：「有人站在面前，则无法把碎骨装置丢出」。
@@ -172,15 +194,20 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
 +	# 改成看**撞到的是什么**：只有真墙才拦，人和机器一律放行。
 +	# ⚠️ RayCast3D 只报最近的那一个碰撞体，所以「人背后紧贴着墙」时这里会放行。
 +	#    这是有意的取舍 —— 宁可偶尔扔到墙上，也不要出现「扔不出去」这种完全卡死的手感。
- 	if wall_raycast.is_colliding():
--		return
++	# 同步刷新一次射线：同帧内 `update_movement` 刚转离墙面时，避免命中上一物理帧的旧缓存。
++	if wall_raycast.is_inside_tree():
++		wall_raycast.force_raycast_update()
++	if wall_raycast.is_colliding():
 +		var wall_hit = wall_raycast.get_collider()
 +		if not (wall_hit is SpineBreakerPlayer or wall_hit is SpineBreakerDevice):
 +			return
++
++	throw_spine_breaker_rpc.rpc()
++	kick_timeout = 0.2
  
- 	if GameManager.local_game and player_presence and not player_presence.local_controller_connected:
- 		return
-@@ -167,10 +298,10 @@ func update_movement(delta: float):
+ func update_movement(delta: float):
+ 
+@@ -167,10 +314,10 @@ func update_movement(delta: float):
  	if movement_input.length() > Globals.Epsilon:
  
  		visuals.rotation.y = rotate_toward(
@@ -193,7 +220,7 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
  			delta * rotation_speed
  		)
  
-@@ -179,8 +310,8 @@ func update_movement(delta: float):
+@@ -179,8 +326,8 @@ func update_movement(delta: float):
  func update_animations(delta: float):
  
  	var delayed_blend = move_toward(
@@ -204,7 +231,7 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
  		delta * move_blend_multiplier
  	)
  
-@@ -203,7 +334,6 @@ func beep():
+@@ -203,7 +350,6 @@ func beep():
  
  
  
@@ -212,7 +239,7 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
  var tween_attachment: Tween
  var tween_throw: Tween
  @rpc("any_peer", "call_local", "reliable")
-@@ -212,6 +342,12 @@ func set_spine_breaker_rpc(_has_spine_breaker: bool, _thrown: bool = false, _fro
+@@ -212,6 +358,12 @@ func set_spine_breaker_rpc(_has_spine_breaker: bool, _thrown: bool = false, _fro
  	spine_breaker_visual.visible = _has_spine_breaker
  	has_spine_breaker = _has_spine_breaker
  
@@ -225,7 +252,16 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
  	if _thrown:
  		set_spinebreaker_visuals()
  		animation_tree_attached.set("parameters/blend_normal_attached/blend_amount", 0)
-@@ -313,22 +449,45 @@ func break_spine_rpc():
+@@ -296,6 +448,8 @@ func set_player_presence(_network_id: int):
+ @rpc("any_peer", "call_local", "reliable")
+ func break_spine_rpc():
+ 
++	_mp8_attach_token += 1
++	_mp8_in_attach_delay = false
+ 	active = false
+ 	can_act = false
+ 	velocity = Vector3.ZERO
+@@ -313,22 +467,45 @@ func break_spine_rpc():
  		if player_presence.customization.size() > 0:
  
  			PropManager.spawn_rpc.rpc(
@@ -278,7 +314,7 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
  	spine_broken.emit()
  
  	player_name_label.visible = false
-@@ -339,7 +498,15 @@ func break_spine_rpc():
+@@ -339,7 +516,26 @@ func break_spine_rpc():
  	if multiplayer.is_server():
  
  		emit_died.emit(player_presence.network_id)
@@ -292,10 +328,33 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
 +			dev.set_spine_broken_rpc.rpc(global_position)
 +		elif dev != null:
 +			print("[MP8] 碎骨者：%d 号机已退休，跳过尸体复位" % dev.mp8_index)
++
++func _mp8_now_msec() -> int:
++	return Time.get_ticks_msec()
++
++func _mp8_attach_grace_ready() -> bool:
++	if not active or not _mp8_in_attach_delay:
++		return false
++	var delay_msec: int = int(round(maxf(attach_delay, 0.0) * 1000.0))
++	var grace_msec: int = mini(MP8_ATTACH_GRACE_MSEC, int(round(maxf(attach_delay, 0.0) * 500.0)))
++	var required_msec: int = maxi(0, delay_msec - grace_msec)
++	return (_mp8_now_msec() - _mp8_attach_started_msec) >= required_msec
  
  @rpc("any_peer", "call_local", "reliable")
  func throw_spine_breaker_rpc():
-@@ -355,13 +522,71 @@ func throw_spine_breaker_rpc():
+@@ -347,23 +543,104 @@ func throw_spine_breaker_rpc():
+ 	if not active:
+ 		return
+ 
++	var via_grace: bool = false
+ 	if not can_act:
+-		return
+-
+-	speaker_throw.pitch_scale = randf_range(0.95, 1.05)
+-	speaker_throw.play()
++		if not _mp8_attach_grace_ready():
++			return
++		via_grace = true
  
  	if multiplayer.is_server():
  
@@ -310,6 +369,14 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
 +			print("[MP8] 碎骨者：%s 按扔，但背上确实没有机器 —— 不扔" % String(name))
 +			return
 +
++		if via_grace:
++			can_act = true
++			_mp8_in_attach_delay = false
++			_mp8_attach_token += 1
++
++		speaker_throw.pitch_scale = randf_range(0.95, 1.05)
++		speaker_throw.play()
++
 +		print("[MP8] 碎骨者：%s 按扔 → %d 号机%s" % [
 +			String(name), dev.mp8_index,
 +			("" if dev == mp8_current_device else "（⚠️ 绑定链断过，靠 attached_to 找回）")
@@ -320,7 +387,16 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
 +			throw_strength,
  			get_path()
  		)
- 
++	else:
++		if not has_spine_breaker:
++			return
++		if via_grace:
++			can_act = true
++			_mp8_in_attach_delay = false
++			_mp8_attach_token += 1
++		speaker_throw.pitch_scale = randf_range(0.95, 1.05)
++		speaker_throw.play()
++
 +
 +# [MP8] ═══ 按扔时该扔哪一台（2026-08-25 用户实机报的 bug）═══
 +#
@@ -359,6 +435,10 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
 +			and mp8_current_device.attached_to == self:
 +		return mp8_current_device
 +
++	if spine_breaker_device != null and is_instance_valid(spine_breaker_device) \
++			and spine_breaker_device.attached_to == self:
++		return spine_breaker_device
++
 +	if game_instance != null:
 +		var list = game_instance.get("_mp8_devices")
 +		if list is Array:
@@ -367,7 +447,48 @@ diff --git a/minigames/spine_breaker/components/player/scripts/spine_breaker_pla
 +					return d
 +
 +	return null
-+
+ 
  @rpc("any_peer", "call_local", "reliable")
  func set_active_rpc(_active: bool):
++	_mp8_attach_token += 1
++	_mp8_in_attach_delay = false
  	active = _active
+ 	can_act = _active
+ 	animation_tree.set("parameters/run_blend/blend_amount", 0.0)
+@@ -386,7 +663,8 @@ func trigger_achievement_rpc():
+ func spine_breaker_attached_rpc(timed_out: bool):
+ 
+ 	if timed_out:
+-
++		_mp8_attach_token += 1
++		_mp8_in_attach_delay = false
+ 		active = false
+ 		can_act = false
+ 
+@@ -403,9 +681,25 @@ func spine_breaker_attached_rpc(timed_out: bool):
+ 
+ 	stop_kicking()
+ 	can_act = false
++	_mp8_attach_token += 1
++	var token: int = _mp8_attach_token
++	_mp8_attach_started_msec = _mp8_now_msec()
++	_mp8_in_attach_delay = true
++
++	if not is_inside_tree():
++		return
++	var tree := get_tree()
++	if tree == null:
++		return
+ 
+-	await get_tree().create_timer(attach_delay).timeout
++	await tree.create_timer(attach_delay).timeout
++
++	if not is_inside_tree():
++		return
++	if token != _mp8_attach_token:
++		return
+ 
++	_mp8_in_attach_delay = false
+ 	if not active:
+ 		return
+ 

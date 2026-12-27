@@ -11,7 +11,15 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  const player_scene = preload("res://minigames/manufacture_gun/components/player/manufacture_gun_player.tscn")
  const workstation_scene = preload("res://minigames/manufacture_gun/components/workstation/manufacture_gun_workstation.tscn")
  const item_scene = preload("res://minigames/manufacture_gun/components/item/manufacture_gun_item.tscn")
-@@ -57,9 +60,190 @@ var local_item_sequence: Dictionary
+@@ -42,6 +45,7 @@ var player_characters: Dictionary[int, ManufactureGunPlayer]
+ var active_players: Dictionary[int, ManufactureGunPlayer]
+ var finished_players: Array[ManufactureGunPlayer]
+ var player_scores: Dictionary[int, int]
++var finished: bool = false
+ 
+ var workstation: ManufactureGunWorkstation
+ var workstations: Array[ManufactureGunWorkstation]
+@@ -57,9 +61,190 @@ var local_item_sequence: Dictionary
  
  var ach_players_with_gun: Array[int]
  
@@ -202,7 +210,7 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  	for c in item_sequence_preview_node_parent.get_children():
  		sequence_preview_nodes.append(c)
  
-@@ -90,6 +274,1297 @@ func _ready() -> void :
+@@ -90,6 +275,1297 @@ func _ready() -> void :
  		await get_tree().create_timer(1.0).timeout
  		minigame_ready.emit(1)
  
@@ -1500,10 +1508,12 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  func fade_in_ambience():
  	for speaker_controller in ambience_speaker_controllers:
  		speaker_controller.speaker.volume_linear = 0
-@@ -99,10 +1574,26 @@ func fade_in_ambience():
+@@ -98,11 +1574,28 @@ func fade_in_ambience():
+ 
  func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}):
  	super.initialize(_round_number, _total_rounds, _scores)
- 
++	finished = false
++
 +	# [MP8] 布局以**房主为准**广播一次。必须在 _mp8_place_spawns() 之前 ——
 +	# 出生点是按工位算的，工位得先落到最终位置。详见 _mp8_broadcast_layout()。
 +	_mp8_broadcast_layout()
@@ -1512,7 +1522,7 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
 +	# 放在 initialize() 而不是 _ready()，是因为要做物理查询：_ready() 时场景刚进树，
 +	# 碰撞体还没进物理空间，查出来是空的（会得到"到处都能站"的假结论）。
 +	_mp8_place_spawns()
-+
+ 
  	spawn_players()
  	spawn_workstations()
  	spawn_items()
@@ -1527,7 +1537,7 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  	state_machine.transition_to_rpc.rpc(&"Round", {"round": _round_number, "total": _total_rounds})
  
  func initialize_debug_specifics():
-@@ -150,14 +1641,27 @@ func spawn_players():
+@@ -150,14 +1643,27 @@ func spawn_players():
  
  		var player_presence: PlayerPresence = PlayerManager.player_presences[key]
  
@@ -1557,7 +1567,7 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  		)
  
  		player_characters[player_presence.network_id] = player_character
-@@ -176,11 +1680,22 @@ func spawn_workstations():
+@@ -176,11 +1682,22 @@ func spawn_workstations():
  		spawn_positions.append(c.global_position)
  		spawn_rotations.append(c.rotation_degrees)
  
@@ -1580,7 +1590,7 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  		var workstation_instance = workstation_scene.instantiate()
  		workstations_node_parent.add_child(workstation_instance, true)
  
-@@ -190,9 +1705,18 @@ func spawn_workstations():
+@@ -190,9 +1707,18 @@ func spawn_workstations():
  		workstation_instance.teleport_rpc_with_rot.rpc(spawn_positions[counter], spawn_rotations[counter])
  		workstation_instance.item_assembled.connect(_on_item_assembled)
  
@@ -1600,7 +1610,7 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  		if GameManager.local_game:
  			local_setup_workstation(player_presence.network_id)
  		else:
-@@ -200,6 +1724,8 @@ func spawn_workstations():
+@@ -200,6 +1726,8 @@ func spawn_workstations():
  
  		counter += 1
  
@@ -1609,7 +1619,7 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  func local_setup_workstation(network_id: int):
  
  
-@@ -222,6 +1748,12 @@ func spawn_items():
+@@ -222,6 +1750,12 @@ func spawn_items():
  	var spawn_positions: Array[Vector3]
  	for c in $ItemSpawner / ItemSpawns.get_children():
  		spawn_positions.append(c.global_position)
@@ -1622,8 +1632,25 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  	spawn_positions.shuffle()
  
  	var variations = ManufactureGunItem.Variation.values().duplicate()
-@@ -258,6 +1790,9 @@ func check_game_end():
- 			player.finished_rpc.rpc()
+@@ -247,24 +1781,58 @@ func update_sequence(_item_sequence):
+ 
+ func check_game_end():
+ 
++	if finished:
++		return
++
+ 	if active_players.size() > 1:
+ 		return
+ 
++	finished = true
+ 
+ 	if not active_players.is_empty():
+ 		for network_id in active_players.keys():
+ 			var player = active_players[network_id]
+ 			player_scores[network_id] += 1
+-			player.finished_rpc.rpc()
++			if is_instance_valid(player):
++				player.finished_rpc.rpc()
  			break
  
 +	# [MP8] 只读日志，**一分钱都不改**（按用户定的工作顺序：适配验收完才轮到得分）
@@ -1632,10 +1659,16 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  	player_scores_finalized.emit(player_scores)
  
  	await get_tree().create_timer(2.0).timeout
-@@ -267,60 +1802,175 @@ func check_game_end():
- 	set_effects_visibility_rpc.rpc(false)
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	if not is_inside_tree():
++		return
++	mp8_set_sfx_linear_volume(0.0)
  
- 
+ 	state_machine.transition_to_rpc.rpc(&"Finish")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
++
++
 +# [MP8] 只读日志：结算时把名次 / 玩家名 / 得分打出来，纯为事后核对，只在服务器侧跑。
 +# 枪械工厂是 B 累加族，三处 +1（造出枪 / 击杀 / 最后幸存），起手 0 分。
 +func _mp8_log_scores() -> void :
@@ -1658,11 +1691,10 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
 +			("(造出枪)" if rows[i]["gun"] else "(没造出枪)")
 +		])
 +	print("[MP8] 枪械工厂结算（%d 人在场）：%s" % [mp8_player_count, " / ".join(parts)])
-+
-+
+ 
+ 
  @rpc("authority", "call_local", "reliable")
- func set_tutorial_variables(current_minigame_identifier, custom_game, minigame_round):
- 	Globals.current_minigame_identifier = current_minigame_identifier
+@@ -273,54 +1841,145 @@ func set_tutorial_variables(current_minigame_identifier, custom_game, minigame_r
  	GameManager.custom_game = custom_game
  	Globals.current_minigame_round = minigame_round
  
@@ -1716,20 +1748,21 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
 +	if box == null:
 +		push_warning("[MP8] 枪械工厂：找不到本机工位对应的教程高亮框，教程会指错桌子")
 +		return
-+
-+	var typed: Array[MeshInstance3D] = []
-+	for _i in 4:
-+		typed.append(box)
-+	marker.set("bounds_workspaces", typed)
-+
-+	print("[MP8] 枪械工厂：教程高亮框锁定为 %s（本机工位 %.1f,%.1f）" % [
-+		String(box.name), own_workstation.global_position.x, own_workstation.global_position.z
-+	])
  
 -		for w in workstations:
 -			if w.player_presence.network_id == network_id:
 -				w.set_item_sequence_rpc.rpc_id(network_id, sequence)
++	var typed: Array[MeshInstance3D] = []
++	for _i in 4:
++		typed.append(box)
++	marker.set("bounds_workspaces", typed)
  
++	print("[MP8] 枪械工厂：教程高亮框锁定为 %s（本机工位 %.1f,%.1f）" % [
++		String(box.name), own_workstation.global_position.x, own_workstation.global_position.z
++	])
+ 
+-@rpc("any_peer", "call_remote", "reliable")
++
 +@rpc("any_peer", "call_local", "reliable")
 +func request_item_sequence_rpc(network_id: int):
 +	if not multiplayer.is_server():
@@ -1752,8 +1785,7 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
 +		return
 +	if network_id <= 0 or _mp8_sequences_sent.has(network_id):
 +		return
- 
--@rpc("any_peer", "call_remote", "reliable")
++
 +	var sequence: Array = ManufactureGunItem.Variation.values()
 +	sequence.erase(0)
 +	sequence.shuffle()
@@ -1831,7 +1863,7 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  
  	active_players.erase(_network_id)
  
-@@ -331,6 +1981,19 @@ func player_disconnected(_network_id: int):
+@@ -331,6 +1990,19 @@ func player_disconnected(_network_id: int):
  	if player_characters.has(_network_id):
  		player_characters.erase(_network_id)
  
@@ -1851,3 +1883,20 @@ diff --git a/minigames/manufacture_gun/scripts/manufacture_gun.gd b/minigames/ma
  	check_game_end()
  
  func _on_item_assembled(network_id: int):
+@@ -352,11 +2024,15 @@ func _on_countdown_expired():
+ 
+ func _on_player_dead(network_id, killer_network_id):
+ 
++	if not active_players.has(network_id):
++		return
++
+ 	if ach_players_with_gun.has(network_id):
+ 		if active_players.has(killer_network_id):
+ 			active_players[killer_network_id].trigger_achievement_rpc.rpc()
+ 
+-	player_scores[killer_network_id] += 1
++	if player_scores.has(killer_network_id):
++		player_scores[killer_network_id] += 1
+ 	active_players.erase(network_id)
+ 
+ 	check_game_end()

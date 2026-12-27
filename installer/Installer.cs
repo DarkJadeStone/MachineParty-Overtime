@@ -13,7 +13,7 @@
 // 所以还原不需要 605 MB 的整包备份，只要把索引那几个字段写回去、
 // 再把文件截断回原长度就行 —— 备份文件因此只有几 KB，
 // 而且还原完可以直接算 SHA256 跟原版指纹比对，**能证明是逐字节精确的**。
-// （旧版本那种 605 MB 整包备份仍然认，见 TryLegacyBackup。）
+// （旧版本那种 605 MB 整包备份仍然认，见 RestoreLegacy。）
 
 using System;
 using System.Collections.Generic;
@@ -34,10 +34,13 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Machine Party Overtime Offline Installer")]
 [assembly: AssemblyDescription("Offline installer and restore tool for the community Machine Party Overtime mod")]
+[assembly: AssemblyConfiguration("Release")]
 [assembly: AssemblyProduct("Machine Party Overtime")]
 [assembly: AssemblyCompany("Machine Party Overtime community project")]
-[assembly: AssemblyVersion("1.7.0.0")]
-[assembly: AssemblyFileVersion("1.7.0.0")]
+[assembly: AssemblyCopyright("Copyright (c) Machine Party Overtime contributors (MIT License)")]
+[assembly: AssemblyVersion("1.8.0.0")]
+[assembly: AssemblyFileVersion("1.8.0.0")]
+[assembly: AssemblyInformationalVersion("1.8.0")]
 
 // ═════════════════════════════════════════════════════════════════════════
 // 双语文案
@@ -75,7 +78,7 @@ static class Core
     // 已装 1.3 的人不用动，1.3 与 1.3.1 的人照样同房。
     // 它同时决定 dist\ 下的输出目录名与发布包名（见 tools\build_installer.ps1），
     // 免得重建时把已经发出去的 dist\overtime-1.3\ 连 zip 一起覆盖掉。
-    public const string ReleaseNum = "1.7.0";
+    public const string ReleaseNum = "1.8.0";
 
     public const string AppId   = "4108000";
     public const string GameRel = @"steamapps\common\party project\Machine Party_Windows";
@@ -321,6 +324,13 @@ static class Core
             return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
     }
 
+    static string Sha256(FileStream fs)
+    {
+        fs.Position = 0;
+        using (var sha = SHA256.Create())
+            return BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "");
+    }
+
     // ═══════════════════════════════════════════════════════════════════
     // PCK 结构
     // ═══════════════════════════════════════════════════════════════════
@@ -349,6 +359,7 @@ static class Core
     public class PckIndex
     {
         public ulong FileBase;
+        public long IndexStart, IndexEnd;
         public bool  RelBase;
         public Dictionary<string, PckEntry> Entries = new Dictionary<string, PckEntry>();
     }
@@ -374,7 +385,7 @@ static class Core
         ulong dirOffset = br.ReadUInt64();
         idx.RelBase = (packFlags & 2) != 0;
 
-        fs.Position = (long)dirOffset;
+        idx.IndexStart = fs.Position = (long)dirOffset;
         uint count = br.ReadUInt32();
         for (uint i = 0; i < count; i++)
         {
@@ -388,6 +399,7 @@ static class Core
             br.ReadUInt32();                       // 标志
             idx.Entries[path] = e;
         }
+        idx.IndexEnd = fs.Position;
         return idx;
     }
 
@@ -448,8 +460,8 @@ static class Core
     public static PayloadSnapshot LoadPayload(string path)
     {
         if (!File.Exists(path)) throw new FileNotFoundException(L.T(
-            "找不到补丁包 " + PayloadName + "。请完整解压发布 ZIP，再从解压目录启动；不要只复制 exe。\n仍可卸载或恢复已有安装。",
-            "Missing " + PayloadName + ". Extract the entire release ZIP and run the launcher from that folder; do not copy only the exe.\nExisting installations can still be removed or restored."), path);
+            "找不到补丁包 " + PayloadName + "。请完整解压发布 ZIP，再从解压目录启动；不要只复制 exe。\n有匹配还原记录（" + ResName + "）时仍可恢复安装前状态。",
+            "Missing " + PayloadName + ". Extract the entire release ZIP and run the launcher from that folder; do not copy only the exe.\nExisting installations with a matching restore record (" + ResName + ") can still be restored."), path);
         try
         {
             byte[] container;
@@ -545,12 +557,15 @@ static class Core
     // 当前状态
     // ═══════════════════════════════════════════════════════════════════
     public enum Kind { Missing, Vanilla, OursInstalled, OldVersion, RestorableInstalled, Unknown }
+    public enum RestoreState { None, Valid, Unreadable, Mismatch }
 
     public class State
     {
         public string GameDir;
         public string PckPath;
         public Kind   Kind = Kind.Missing;
+        public RestoreState RestoreStatus = RestoreState.None;
+        public string RestoreReason = "";
         public long   Length;
         public bool   HasRestore;
         public bool   HasLegacy;
@@ -560,7 +575,8 @@ static class Core
         public string PayloadTag = "";
         public int PayloadCount;
 
-        public bool CanUninstall { get { return HasRestore || HasLegacy; } }
+        public bool RestoresVanilla;
+        public bool CanUninstall { get { return Kind != Core.Kind.Vanilla && RestoreStatus == RestoreState.Valid; } }
     }
 
     public static State Detect(string gameDir)
@@ -574,38 +590,83 @@ static class Core
         st.PckPath = Path.Combine(gameDir, PckName);
         if (!File.Exists(st.PckPath)) return st;
 
-        st.Length     = new FileInfo(st.PckPath).Length;
         string resPath = FindRes(gameDir);
-        st.HasRestore = (resPath.Length > 0);
-        st.HasLegacy  = File.Exists(Path.Combine(gameDir, BakName));
-
-        if (st.HasRestore)
-        {
-            try { string tag = ReadRestore(resPath).ModTag; st.InstalledTag = SafeTag(tag) ? tag : L.T("版本未知", "unknown version"); }
-            catch { }
-        }
-
+        string backup = Path.Combine(gameDir, BakName);
+        st.HasRestore = resPath.Length > 0;
+        st.HasLegacy = File.Exists(backup);
+        st.Kind = Kind.Unknown;
         try
         {
-            if (payload == null)
+            using (var fs = File.OpenRead(st.PckPath))
             {
-                string why;
-                if (st.HasRestore && RestoreApplies(st.PckPath, ReadRestore(resPath), out why))
+                st.Length = fs.Length;
+                if (st.HasRestore)
                 {
-                    st.Kind = Kind.RestorableInstalled;
-                    st.Note = L.T("当前数据与安装还原记录一致，可切回安装前状态。", "The PCK matches its restore record and can be restored.");
+                    RestoreData record = null;
+                    try
+                    {
+                        using (var input = File.OpenRead(resPath)) record = ReadRestore(input);
+                        st.InstalledTag = SafeTag(record.ModTag) ? record.ModTag : L.T("版本未知", "unknown version");
+                        st.RestoresVanilla = VerifyRestore(fs, record) == VanillaSha;
+                        st.RestoreStatus = RestoreState.Valid;
+                    }
+                    catch (Exception ex)
+                    {
+                        st.RestoreStatus = record == null ? RestoreState.Unreadable : RestoreState.Mismatch;
+                        st.RestoreReason = ex.Message;
+                        st.Note = record == null
+                            ? L.T("还原记录损坏或无法读取。请保留记录，通过 Steam 验证游戏文件完整性。",
+                                  "The restore record is unreadable. Keep it and verify game files in Steam.")
+                            : L.T("还原记录与数据包不匹配。请保留记录，通过 Steam 验证游戏文件完整性。",
+                                  "The restore record does not match this PCK. Keep it and verify game files in Steam.");
+                    }
                 }
-                else if (st.Length == VanillaSize && Sha256(st.PckPath) == VanillaSha) st.Kind = Kind.Vanilla;
-                else { st.Kind = Kind.Unknown; st.Note = L.T("无法比对补丁版本；仍可尝试已有的还原数据或旧版备份。", "Payload comparison unavailable; existing restore data or a legacy backup can still be used."); }
-                return st;
-            }
-            var patches = payload.CopyPatches();
-            using (var fs = new FileStream(st.PckPath, FileMode.Open, FileAccess.Read))
-            {
-                var idx = ReadIndex(fs);
 
-                // 判「装的是不是我们这一版」：不算整包哈希（635 MB 要十几秒），
-                // 快速状态比对使用索引 MD5 与已验证补丁；安装后的完整自检另读实际载荷。
+                if (fs.Length == VanillaSize && Sha256(fs) == VanillaSha)
+                {
+                    st.Kind = Kind.Vanilla;
+                    return st;
+                }
+                if (st.HasRestore && !st.CanUninstall) return st;
+
+                if (st.HasLegacy && !st.HasRestore)
+                {
+                    if (payload == null)
+                    {
+                        st.Note = L.T("只有旧备份时，需要匹配已装版本的 " + PayloadName + "。也可以通过 Steam 验证游戏文件。",
+                                      "A legacy backup requires the matching " + PayloadName + ". You can also verify game files in Steam.");
+                        return st;
+                    }
+                    try
+                    {
+                        var legacy = LegacyRecord(fs, backup, payload);
+                        st.RestoresVanilla = VerifyRestore(fs, legacy) == VanillaSha;
+                        st.RestoreStatus = RestoreState.Valid;
+                        st.Kind = Kind.OursInstalled;
+                    }
+                    catch (Exception ex)
+                    {
+                        st.RestoreStatus = RestoreState.Mismatch;
+                        st.RestoreReason = ex.Message;
+                        st.Note = L.T("旧备份、当前数据包与补丁不匹配。请保留备份，改用对应安装包，或通过 Steam 验证游戏文件。",
+                                      "Legacy backup, PCK and payload do not match. Keep the backup and use the matching installer or verify game files in Steam.");
+                    }
+                    return st;
+                }
+
+                if (payload == null)
+                {
+                    if (st.CanUninstall)
+                    {
+                        st.Kind = Kind.RestorableInstalled;
+                        st.Note = L.T("当前数据与安装还原记录一致，可切回安装前状态。", "The PCK matches its restore record and can be restored.");
+                    }
+                    else st.Note = L.T("找不到可用的还原记录。", "No usable restore record was found.");
+                    return st;
+                }
+
+                var patches = payload.CopyPatches();
+                var idx = ReadIndex(fs);
                 int hit = 0, total = 0;
                 bool allPresent = true;
                 foreach (var kv in patches)
@@ -622,7 +683,19 @@ static class Core
                     st.Note = L.T("这个包里找不到本 mod 要改的文件 —— 游戏版本多半不是 " + GameVersion,
                                   "Files this mod patches are absent — the game is probably not " + GameVersion);
                 }
-                else if (hit == total)   st.Kind = Kind.OursInstalled;
+                else if (hit == total)
+                {
+                    VerifyPatched(fs, patches);
+                    st.Kind = Kind.OursInstalled;
+                    if (!st.CanUninstall)
+                        st.Note = L.T("找不到还原记录。请通过 Steam 验证游戏文件以恢复原版。",
+                                      "No restore record. Verify game files in Steam to recover vanilla.");
+                }
+                else if (st.CanUninstall && !st.RestoresVanilla)
+                {
+                    st.Kind = Kind.RestorableInstalled;
+                    st.Note = L.T("可还原到安装前的自定义数据包。", "The previous custom PCK can be restored.");
+                }
                 else if (st.InstalledTag.Length > 0 && st.InstalledTag != payload.Tag)
                 {
                     // 🩸 装着**别的版本**的 MP8。不这么判的话会掉进下面那条
@@ -638,7 +711,6 @@ static class Core
                     st.Note = L.T("只有 " + hit + "/" + total + " 个补丁在位 —— 上次安装可能中途失败了",
                                   "Only " + hit + "/" + total + " patches present — a previous install may have failed");
                 }
-                else if (st.Length == VanillaSize && Sha256(st.PckPath) == VanillaSha) st.Kind = Kind.Vanilla;
                 else
                 {
                     st.Kind = Kind.Unknown;
@@ -671,42 +743,63 @@ static class Core
         public Dictionary<string, PckEntry> Made = new Dictionary<string, PckEntry>();
     }
 
-    static void WriteRestore(string path, RestoreData d)
+    static string WriteRestore(string path, RestoreData d, bool replaceExisting = true)
     {
         string temp = path + ".new-" + Guid.NewGuid().ToString("N");
+        string fingerprint;
         try
         {
-        using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-        using (var bw = new BinaryWriter(fs, Encoding.UTF8))
-        {
-            bw.Write(ResMagic);
-            bw.Write(d.Format);
-            bw.Write(d.OrigLength);
-            bw.Write(d.PatchedLength);
-            bw.Write(d.BaseSha == null ? "" : d.BaseSha);
-            bw.Write(d.GameVer);
-            bw.Write(d.ModTag);
-            bw.Write(d.Orig.Count);
-            foreach (var kv in d.Orig)
+            using (var fs = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            using (var bw = new BinaryWriter(fs, Encoding.UTF8))
             {
-                var made = d.Made[kv.Key];
-                bw.Write(kv.Key);
-                bw.Write(kv.Value.Offset); bw.Write(kv.Value.Size); bw.Write(kv.Value.Md5);
-                bw.Write(made.Offset);     bw.Write(made.Size);     bw.Write(made.Md5);
+                bw.Write(ResMagic);
+                bw.Write(d.Format);
+                bw.Write(d.OrigLength);
+                bw.Write(d.PatchedLength);
+                bw.Write(d.BaseSha ?? "");
+                bw.Write(d.GameVer);
+                bw.Write(d.ModTag);
+                bw.Write(d.Orig.Count);
+                foreach (var kv in d.Orig)
+                {
+                    var made = d.Made[kv.Key];
+                    bw.Write(kv.Key);
+                    bw.Write(kv.Value.Offset); bw.Write(kv.Value.Size); bw.Write(kv.Value.Md5);
+                    bw.Write(made.Offset);     bw.Write(made.Size);     bw.Write(made.Md5);
+                }
+                bw.Flush();
+                fs.Flush(true);
+                fingerprint = Sha256(fs);
             }
-            bw.Flush();
-            fs.Flush(true);
-        }
-        if (File.Exists(path)) File.Replace(temp, path, path + ".previous-" + Guid.NewGuid().ToString("N"));
-        else File.Move(temp, path);
+            if (replaceExisting && File.Exists(path)) File.Replace(temp, path, path + ".previous-" + Guid.NewGuid().ToString("N"));
+            else File.Move(temp, path);
+            return fingerprint;
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
     }
 
-    static RestoreData ReadRestore(string path)
+    // Another program may replace the record between closing the reader and cleanup.
+    // Claim a private name first, and never delete a record we did not actually use.
+    static void RetireRestore(string path, string fingerprint)
     {
-        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read))
-        using (var br = new BinaryReader(fs, Encoding.UTF8))
+        string used = path + ".used-" + Guid.NewGuid().ToString("N");
+        File.Move(path, used);
+        try
+        {
+            if (Sha256(used) != fingerprint)
+                throw new IOException(L.T("还原记录已被替换，已保留文件。", "Restore record replaced during recovery. File retained."));
+            File.Delete(used);
+        }
+        catch
+        {
+            if (!File.Exists(path)) File.Move(used, path);
+            throw;
+        }
+    }
+
+    static RestoreData ReadRestore(FileStream fs)
+    {
+        using (var br = new BinaryReader(fs, Encoding.UTF8, true))
         {
             if (fs.Length > 512 * 1024) throw new InvalidDataException("Restore record exceeds size limit");
             if (br.ReadUInt32() != ResMagic)
@@ -723,7 +816,11 @@ static class Core
             d.GameVer       = br.ReadString();
             d.ModTag        = br.ReadString();
             int n = br.ReadInt32();
-            if (n < 0 || n > MaxPayloadFiles) throw new InvalidDataException("Invalid restore entry count");
+            if (n < 1 || n > MaxPayloadFiles) throw new InvalidDataException("Invalid restore entry count");
+            if (d.OrigLength < 40 || d.PatchedLength <= d.OrigLength ||
+                ((fmt == 2 || d.BaseSha.Length > 0) && !Regex.IsMatch(d.BaseSha, @"\A[0-9A-F]{64}\z")))
+                throw new InvalidDataException("Invalid restore length or fingerprint");
+            ulong remaining = (ulong)(d.PatchedLength - d.OrigLength);
             for (int i = 0; i < n; i++)
             {
                 string p = br.ReadString();
@@ -732,10 +829,13 @@ static class Core
                 o.Offset = br.ReadUInt64(); o.Size = br.ReadUInt64(); o.Md5 = br.ReadBytes(16);
                 var m = new PckEntry();
                 m.Offset = br.ReadUInt64(); m.Size = br.ReadUInt64(); m.Md5 = br.ReadBytes(16);
+                if (o.Md5.Length != 16 || m.Md5.Length != 16) throw new InvalidDataException("Truncated restore entry");
+                if (m.Size == 0 || m.Size > remaining) throw new InvalidDataException("Invalid appended size");
+                remaining -= m.Size;
                 d.Orig[p] = o;
                 d.Made[p] = m;
             }
-            if (fs.Position != fs.Length || (fmt == 2 && (!Regex.IsMatch(d.BaseSha, @"\A[0-9A-F]{64}\z") || n == 0))) throw new InvalidDataException("Invalid restore record");
+            if (fs.Position != fs.Length || remaining != 0) throw new InvalidDataException("Invalid restore record");
             return d;
         }
     }
@@ -748,224 +848,346 @@ static class Core
     //   1. 新内容写到文件末尾（索引后面也无所谓 —— 引擎只按索引里的偏移去 seek）；
     //   2. 把那一条索引的 偏移/大小/md5 原地改掉。
     // 于是 635 MB 的包只写进去 ~640 KB，秒级完成。
-    static void ValidateTargets(string pckPath, SortedDictionary<string, byte[]> patches)
+    static PckIndex ValidateTargets(FileStream fs, SortedDictionary<string, byte[]> patches)
     {
-        using (var fs = new FileStream(pckPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        var idx = ReadIndex(fs);
+        var missing = new List<string>();
+        foreach (var kv in patches) if (!idx.Entries.ContainsKey(kv.Key)) missing.Add(kv.Key);
+        if (missing.Count > 0)
+            throw new Exception(L.T("这些补丁在游戏包里找不到对应文件（游戏版本不对？）：\n  ",
+                                    "These patches have no counterpart in the game (wrong version?):\n  ")
+                                + string.Join("\n  ", missing.ToArray()));
+        return idx;
+    }
+
+    static void PreparePatch(FileStream fs, SortedDictionary<string, byte[]> patches, RestoreData rec)
+    {
+        var idx = ValidateTargets(fs, patches);
+        rec.OrigLength = fs.Length;
+        long at = fs.Length;
+        foreach (var kv in patches)
         {
-            var idx = ReadIndex(fs);
-            var missing = new List<string>();
-            foreach (var kv in patches) if (!idx.Entries.ContainsKey(kv.Key)) missing.Add(kv.Key);
-            if (missing.Count > 0)
-                throw new Exception(L.T("这些补丁在游戏包里找不到对应文件（游戏版本不对？）：\n  ",
-                                        "These patches have no counterpart in the game (wrong version?):\n  ")
-                                    + string.Join("\n  ", missing.ToArray()));
+            var e = idx.Entries[kv.Key];
+            var copy = new PckEntry();
+            copy.Offset = e.Offset; copy.Size = e.Size; copy.Md5 = e.Md5;
+            rec.Orig[kv.Key] = copy;
+            var made = new PckEntry();
+            made.Offset = idx.RelBase ? checked((ulong)at - idx.FileBase) : (ulong)at;
+            made.Size = (ulong)kv.Value.Length;
+            made.Md5 = Md5Of(kv.Value);
+            rec.Made[kv.Key] = made;
+            at = checked(at + kv.Value.Length);
+        }
+        rec.PatchedLength = at;
+    }
+
+    // A journal exists only while InstallOpen holds the same exclusive handle.
+    // Never reconstruct it from a persisted record: a later uninstall must also
+    // prove ownership of all appended data, including bytes from other mods.
+    sealed class CurrentWrite
+    {
+        public readonly FileStream Stream;
+        public readonly RestoreData Record;
+        public long AppendLimit;
+        public readonly SortedDictionary<long, byte[]> Fields = new SortedDictionary<long, byte[]>();
+
+        public CurrentWrite(FileStream stream, RestoreData record)
+        {
+            Stream = stream;
+            Record = record;
+            AppendLimit = record.OrigLength;
+        }
+
+        public void Rollback()
+        {
+            if (String.IsNullOrEmpty(Record.BaseSha) || Stream.Length < Record.OrigLength ||
+                Stream.Length > AppendLimit || AppendLimit > Record.PatchedLength)
+                throw new InvalidDataException("PCK outside the current write range");
+
+            // The failed append can be corrupt. Prove the entire original file
+            // using only the exact index locations this writer attempted.
+            VerifyOriginalBytes(Stream, Record, Fields);
+            foreach (var field in Fields)
+            {
+                Stream.Position = field.Key;
+                Stream.Write(field.Value, 0, field.Value.Length);
+            }
+            Stream.SetLength(Record.OrigLength);
+            Stream.Flush(true);
+            if (Sha256(Stream) != Record.BaseSha)
+                throw new IOException("Rollback verification failed");
         }
     }
 
-    static void PreparePatch(string pckPath, SortedDictionary<string, byte[]> patches, RestoreData rec)
+    static int PatchPck(CurrentWrite write, SortedDictionary<string, byte[]> patches)
     {
-        ValidateTargets(pckPath, patches);
-        using (var fs = new FileStream(pckPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        FileStream fs = write.Stream;
+        RestoreData rec = write.Record;
+        if (fs.Length != rec.OrigLength) throw new IOException("PCK changed after preflight");
+        var idx = ReadIndex(fs);
+        foreach (var kv in rec.Orig)
         {
-            var idx = ReadIndex(fs);
-            rec.OrigLength = fs.Length;
-            long at = fs.Length;
-            foreach (var kv in patches)
-            {
-                var e = idx.Entries[kv.Key];
-                var copy = new PckEntry();
-                copy.Offset = e.Offset; copy.Size = e.Size; copy.Md5 = e.Md5;
-                rec.Orig[kv.Key] = copy;
-                var made = new PckEntry();
-                made.Offset = idx.RelBase ? checked((ulong)at - idx.FileBase) : (ulong)at;
-                made.Size = (ulong)kv.Value.Length;
-                made.Md5 = Md5Of(kv.Value);
-                rec.Made[kv.Key] = made;
-                at = checked(at + kv.Value.Length);
-            }
-            rec.PatchedLength = at;
+            PckEntry current;
+            if (!idx.Entries.TryGetValue(kv.Key, out current) || current.Offset != kv.Value.Offset || current.Size != kv.Value.Size || !SameBytes(current.Md5, kv.Value.Md5))
+                throw new IOException("PCK index changed after preflight");
         }
-    }
-
-    static int PatchPck(string pckPath, SortedDictionary<string, byte[]> patches, RestoreData rec)
-    {
-        using (var fs = new FileStream(pckPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        var bw = new BinaryWriter(fs);
+        foreach (var kv in patches)      // SortedDictionary：顺序确定，产物可复现
         {
-            if (fs.Length != rec.OrigLength) throw new IOException("PCK changed after preflight");
-            var idx = ReadIndex(fs);
-            foreach (var kv in rec.Orig)
-            {
-                PckEntry current;
-                if (!idx.Entries.TryGetValue(kv.Key, out current) || current.Offset != kv.Value.Offset || current.Size != kv.Value.Size || !SameBytes(current.Md5, kv.Value.Md5))
-                    throw new IOException("PCK index changed after preflight");
-            }
-            var bw = new BinaryWriter(fs);
-            foreach (var kv in patches)      // SortedDictionary：顺序确定，产物可复现
-            {
-                byte[] data = kv.Value;
-                fs.Position = fs.Length;
-                bw.Write(data);
-                var made = rec.Made[kv.Key];
-                fs.Position = idx.Entries[kv.Key].FieldPos;
-                bw.Write(made.Offset);
-                bw.Write(made.Size);
-                bw.Write(made.Md5);
-            }
-            bw.Flush();
-            fs.Flush(true);
+            byte[] data = kv.Value;
+            if (fs.Length != write.AppendLimit) throw new IOException("Unexpected append position");
+            fs.Position = write.AppendLimit;
+            write.AppendLimit = checked(write.AppendLimit + data.Length);
+            bw.Write(data);
+            var made = rec.Made[kv.Key];
+            long field = idx.Entries[kv.Key].FieldPos;
+            if (field < idx.IndexStart || field > rec.OrigLength - 32 || field > idx.IndexEnd - 32)
+                throw new InvalidDataException("Index field outside the original index");
+            write.Fields.Add(field, IndexFields(rec.Orig[kv.Key]));
+            fs.Position = field;
+            bw.Write(made.Offset);
+            bw.Write(made.Size);
+            bw.Write(made.Md5);
         }
+        bw.Flush();
+        fs.Flush(true);
         return patches.Count;
     }
 
-    // 「现在这份包，正是我当初改过的那一份吗？」
-    //
-    // 🩸 这道闸门不能省。还原的做法是把索引字段写回记录下来的旧值 + 截断到旧长度 ——
-    //    一旦文件已经不是当初那份（最常见：**Steam 更新了游戏**，或用户点了
-    //    「验证游戏文件的完整性」），把旧偏移写进新包的索引就是**当场写坏它**。
-    //    所以还原之前必须逐条证明现场与记录一致。
-    static bool RestoreApplies(string pckPath, RestoreData d, out string why)
+    static byte[] IndexFields(PckEntry entry)
     {
-        why = null;
+        using (var bytes = new MemoryStream(32))
+        using (var writer = new BinaryWriter(bytes))
+        {
+            writer.Write(entry.Offset); writer.Write(entry.Size); writer.Write(entry.Md5);
+            return bytes.ToArray();
+        }
+    }
+
+    // A torn sequential index write can only leave a new prefix and the old suffix.
+    static bool MatchesWrite(byte[] current, byte[] destination, byte[] source)
+    {
+        int i = 0;
+        while (i < current.Length && current[i] == destination[i]) i++;
+        while (i < current.Length && current[i] == source[i]) i++;
+        return i == current.Length;
+    }
+
+    static long EntryStart(PckIndex idx, PckEntry entry, long limit)
+    {
+        ulong origin = idx.RelBase ? idx.FileBase : 0;
+        if (origin > (ulong)limit || entry.Offset > (ulong)limit - origin ||
+            entry.Size == 0 || entry.Size > (ulong)limit - origin - entry.Offset)
+            throw new InvalidDataException("Script data outside recorded PCK range");
+        return (long)(origin + entry.Offset);
+    }
+
+    static void VerifyScript(FileStream fs, long offset, PckEntry entry)
+    {
+        fs.Position = offset;
+        long remaining = (long)entry.Size;
+        byte[] buffer = new byte[Math.Min(65536, remaining)];
+        using (var md5 = MD5.Create())
+        {
+            while (remaining > 0)
+            {
+                int n = fs.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
+                if (n == 0) throw new EndOfStreamException();
+                md5.TransformBlock(buffer, 0, n, buffer, 0);
+                remaining -= n;
+            }
+            md5.TransformFinalBlock(new byte[0], 0, 0);
+            if (!SameBytes(entry.Md5, md5.Hash)) throw new InvalidDataException("Script bytes do not match the restore record");
+        }
+    }
+
+    static void VerifyPartialAppend(FileStream fs, long offset, string key, PckEntry made)
+    {
+        // An unfinished append with the original index has no on-disk identifier.
+        // Only the matching package can tell its prefix from another program's data.
+        byte[] script;
         try
         {
-            var fi = new FileInfo(pckPath);
-            if (d.Format == 2)
-            {
-                if (d.OrigLength < 40 || d.PatchedLength < d.OrigLength || fi.Length < d.OrigLength || fi.Length > d.PatchedLength)
-                    throw new InvalidDataException("PCK length is outside the recorded write range");
-                using (var fs = new FileStream(pckPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-                {
-                    var idx = ReadIndex(fs);
-                    // Hash the would-be original without writing it: overlay only the recorded
-                    // original index fields in the read buffer. Unchanged data/header/path-table
-                    // bytes must match the pre-write SHA256, including for an interrupted append.
-                    var fields = new SortedDictionary<long, byte[]>();
-                    long priorEnd = -1;
-                    foreach (var kv in d.Orig)
-                    {
-                        PckEntry e;
-                        if (!idx.Entries.TryGetValue(kv.Key, out e) || e.FieldPos < 40 || e.FieldPos + 32 > d.OrigLength)
-                            throw new InvalidDataException("Restore target is absent or out of range");
-                        using (var bytes = new MemoryStream()) using (var writer = new BinaryWriter(bytes))
-                        {
-                            writer.Write(kv.Value.Offset); writer.Write(kv.Value.Size); writer.Write(kv.Value.Md5);
-                            fields.Add(e.FieldPos, bytes.ToArray());
-                        }
-                    }
-                    foreach (var field in fields)
-                    { if (field.Value.Length != 32 || field.Key < priorEnd) throw new InvalidDataException("Overlapping restore fields"); priorEnd = field.Key + 32; }
-                    using (var hash = SHA256.Create())
-                    {
-                        byte[] buffer = new byte[65536];
-                        long position = 0; fs.Position = 0;
-                        while (position < d.OrigLength)
-                        {
-                            int want = (int)Math.Min(buffer.Length, d.OrigLength - position), got = 0;
-                            while (got < want) { int read = fs.Read(buffer, got, want - got); if (read == 0) throw new EndOfStreamException(); got += read; }
-                            foreach (var field in fields)
-                            {
-                                long start = Math.Max(position, field.Key), end = Math.Min(position + want, field.Key + 32);
-                                if (start < end) Buffer.BlockCopy(field.Value, (int)(start - field.Key), buffer, (int)(start - position), (int)(end - start));
-                            }
-                            hash.TransformBlock(buffer, 0, want, buffer, 0); position += want;
-                        }
-                        hash.TransformFinalBlock(new byte[0], 0, 0);
-                        if (BitConverter.ToString(hash.Hash).Replace("-", "") != d.BaseSha)
-                            throw new InvalidDataException("Original PCK bytes no longer match the restore record");
-                    }
-                }
-                return true;
-            }
-            if (fi.Length != d.PatchedLength)
-            {
-                why = L.T("数据包长度变了（记录 " + d.PatchedLength.ToString("N0") +
-                          "，现在 " + fi.Length.ToString("N0") + "）",
-                          "PCK length changed (recorded " + d.PatchedLength.ToString("N0") +
-                          ", now " + fi.Length.ToString("N0") + ")");
-                return false;
-            }
-
-            using (var fs = new FileStream(pckPath, FileMode.Open, FileAccess.Read))
-            {
-                var idx = ReadIndex(fs);
-                foreach (var kv in d.Made)
-                {
-                    PckEntry cur;
-                    if (!idx.Entries.TryGetValue(kv.Key, out cur))
-                    {
-                        why = L.T("数据包里已经没有 " + kv.Key, "The PCK no longer contains " + kv.Key);
-                        return false;
-                    }
-                    if (cur.Offset != kv.Value.Offset || cur.Size != kv.Value.Size ||
-                        !SameBytes(cur.Md5, kv.Value.Md5))
-                    {
-                        why = L.T("索引对不上（" + kv.Key + "）", "Index mismatch (" + kv.Key + ")");
-                        return false;
-                    }
-                }
-            }
-            return true;
+            if (!LoadPayload().CopyPatches().TryGetValue(key, out script) ||
+                (ulong)script.Length != made.Size || !SameBytes(Md5Of(script), made.Md5))
+                throw new InvalidDataException("Partial append does not match the supplied payload");
         }
-        catch (Exception ex) { why = ex.Message; return false; }
+        catch (Exception ex)
+        {
+            throw new InvalidDataException(L.T("需放回匹配的 " + PayloadName + " 才能确认未完成的追加数据。",
+                "The matching " + PayloadName + " is required to verify an unfinished append."), ex);
+        }
+        fs.Position = offset;
+        int count = (int)(fs.Length - offset);
+        using (var reader = new BinaryReader(fs, Encoding.UTF8, true))
+        {
+            byte[] actual = reader.ReadBytes(count);
+            if (actual.Length != count) throw new EndOfStreamException();
+            for (int i = 0; i < count; i++)
+                if (actual[i] != script[i]) throw new InvalidDataException("Unrecognized partial script bytes");
+        }
+    }
+
+    static string VerifyRestore(FileStream fs, RestoreData d)
+    {
+        if (fs.Length < d.OrigLength || fs.Length > d.PatchedLength ||
+            (d.Format == 1 && fs.Length != d.PatchedLength))
+            throw new InvalidDataException("PCK length is outside the recorded write range");
+
+        var idx = ReadIndex(fs);
+        if (idx.IndexStart < 40 || idx.IndexEnd > d.OrigLength)
+            throw new InvalidDataException("PCK index outside original file");
+        var fields = new SortedDictionary<long, byte[]>();
+        var appended = new SortedDictionary<long, long>();
+        foreach (var kv in d.Orig)
+        {
+            PckEntry current;
+            if (!idx.Entries.TryGetValue(kv.Key, out current) || current.FieldPos < 40 || current.FieldPos + 32 > d.OrigLength)
+                throw new InvalidDataException("Restore target is absent or out of range");
+            var made = d.Made[kv.Key];
+            byte[] before = IndexFields(kv.Value), after = IndexFields(made), actual = IndexFields(current);
+            bool installed = SameBytes(actual, after);
+            if (!installed && (d.Format == 1 || (!MatchesWrite(actual, after, before) && !MatchesWrite(actual, before, after))))
+                throw new InvalidDataException(L.T("索引对不上（" + kv.Key + "）", "Index mismatch (" + kv.Key + ")"));
+
+            if (string.IsNullOrEmpty(d.BaseSha))
+            {
+                // A v1 forced installation has no original SHA. Validate each original script directly.
+                long start = EntryStart(idx, kv.Value, d.OrigLength);
+                if ((ulong)start < idx.FileBase || (start < idx.IndexEnd && start + (long)kv.Value.Size > idx.IndexStart))
+                    throw new InvalidDataException("Original script overlaps PCK metadata");
+                VerifyScript(fs, start, kv.Value);
+            }
+            long offset = EntryStart(idx, made, d.PatchedLength);
+            if (offset < d.OrigLength || appended.ContainsKey(offset)) throw new InvalidDataException("Invalid script append range");
+            appended.Add(offset, (long)made.Size);
+            if (fs.Length >= offset + (long)made.Size) VerifyScript(fs, offset, made);
+            else if (fs.Length > offset)
+            {
+                // Without the package, require the complete, exact patch index as evidence.
+                // Otherwise compare the bytes even if that index was already written.
+                if (!installed || File.Exists(PayloadPath)) VerifyPartialAppend(fs, offset, kv.Key, made);
+            }
+            else if (!SameBytes(actual, before))
+                throw new InvalidDataException("Patch index without corresponding script data");
+            fields.Add(current.FieldPos, before);
+        }
+        long at = d.OrigLength;
+        foreach (var range in appended)
+        {
+            if (range.Key != at) throw new InvalidDataException("Overlapping or missing appended scripts");
+            at += range.Value;
+        }
+
+        return VerifyOriginalBytes(fs, d, fields);
+    }
+
+    // Verify the prospective original, overlaying only the validated index fields.
+    static string VerifyOriginalBytes(FileStream fs, RestoreData d, SortedDictionary<long, byte[]> fields)
+    {
+        long priorEnd = -1;
+        foreach (var field in fields)
+        { if (field.Value.Length != 32 || field.Key < priorEnd) throw new InvalidDataException("Overlapping restore fields"); priorEnd = field.Key + 32; }
+        using (var hash = SHA256.Create())
+        {
+            byte[] buffer = new byte[65536];
+            long position = 0; fs.Position = 0;
+            while (position < d.OrigLength)
+            {
+                int want = (int)Math.Min(buffer.Length, d.OrigLength - position), got = 0;
+                while (got < want) { int read = fs.Read(buffer, got, want - got); if (read == 0) throw new EndOfStreamException(); got += read; }
+                foreach (var field in fields)
+                {
+                    long start = Math.Max(position, field.Key), end = Math.Min(position + want, field.Key + 32);
+                    if (start < end) Buffer.BlockCopy(field.Value, (int)(start - field.Key), buffer, (int)(start - position), (int)(end - start));
+                }
+                hash.TransformBlock(buffer, 0, want, buffer, 0); position += want;
+            }
+            hash.TransformFinalBlock(new byte[0], 0, 0);
+            string expected = BitConverter.ToString(hash.Hash).Replace("-", "");
+            if (!string.IsNullOrEmpty(d.BaseSha) && expected != d.BaseSha)
+                throw new InvalidDataException("Original PCK bytes no longer match the restore record");
+            return expected;
+        }
     }
 
     // 索引及实际载荷逐字节回读，不能以索引中声明的 MD5 代替磁盘内容。
     // 便宜的保险：写了一半断电/磁盘满，这里就能当场发现。
-    static void VerifyPatched(string pckPath, SortedDictionary<string, byte[]> patches)
+    static void VerifyPatched(FileStream fs, SortedDictionary<string, byte[]> patches, RestoreData expected = null)
     {
-        using (var fs = new FileStream(pckPath, FileMode.Open, FileAccess.Read))
+        var idx = ReadIndex(fs);
+        if (expected != null && fs.Length != expected.PatchedLength)
+            throw new InvalidDataException("Unexpected patched length");
+        var bad = new List<string>();
+        foreach (var kv in patches)
         {
-            var idx = ReadIndex(fs);
-            var bad = new List<string>();
-            foreach (var kv in patches)
-            {
-                PckEntry e;
-                if (!idx.Entries.TryGetValue(kv.Key, out e)) { bad.Add(kv.Key); continue; }
-                if (!SameBytes(e.Md5, Md5Of(kv.Value))) bad.Add(kv.Key);
-                if (e.Size != (ulong)kv.Value.Length) bad.Add(kv.Key);
-                ulong offset = checked(e.Offset + (idx.RelBase ? idx.FileBase : 0));
-                if (offset > (ulong)fs.Length || e.Size > (ulong)fs.Length - offset) { bad.Add(kv.Key); continue; }
-                fs.Position = (long)offset;
-                byte[] actual = new byte[kv.Value.Length]; int read = 0;
-                while (read < actual.Length) { int n = fs.Read(actual, read, actual.Length - read); if (n == 0) break; read += n; }
-                if (read != actual.Length || !SameBytes(actual, kv.Value)) bad.Add(kv.Key);
-            }
-            if (bad.Count > 0)
-                throw new Exception(L.T("写入自检没过（" + bad.Count + " 条对不上）",
-                                        "Post-write verification failed (" + bad.Count + " entries)"));
+            PckEntry e;
+            if (!idx.Entries.TryGetValue(kv.Key, out e)) { bad.Add(kv.Key); continue; }
+            if (!SameBytes(e.Md5, Md5Of(kv.Value))) bad.Add(kv.Key);
+            if (e.Size != (ulong)kv.Value.Length || (expected != null && e.Offset != expected.Made[kv.Key].Offset)) bad.Add(kv.Key);
+            ulong offset = checked(e.Offset + (idx.RelBase ? idx.FileBase : 0));
+            if (offset > (ulong)fs.Length || e.Size > (ulong)fs.Length - offset) { bad.Add(kv.Key); continue; }
+            fs.Position = (long)offset;
+            byte[] actual = new byte[kv.Value.Length]; int read = 0;
+            while (read < actual.Length) { int n = fs.Read(actual, read, actual.Length - read); if (n == 0) break; read += n; }
+            if (read != actual.Length || !SameBytes(actual, kv.Value)) bad.Add(kv.Key);
         }
+        if (bad.Count > 0)
+            throw new InvalidDataException(L.T("写入自检没过（" + bad.Count + " 条对不上）",
+                                    "Post-write verification failed (" + bad.Count + " entries)"));
     }
 
-    // 还原：把索引字段写回去 + 截断掉我们追加的那一段。
-    // 原文件的字节从来没被覆盖过，所以这样就是**逐字节**回到打补丁之前。
-    static void ApplyRestore(string pckPath, RestoreData d)
+    // All callers hold the same exclusive live PCK handle until verification and record cleanup.
+    // For a legacy backup, persist the recovery record only after every input has been verified.
+    static string ApplyRestore(FileStream fs, RestoreData d, string newRecord = null)
     {
-        string why;
-        if (!RestoreApplies(pckPath, d, out why))
-            throw new Exception(L.T(
-                "还原数据跟当前的游戏数据包对不上，**没有动你的文件**。\n  " + why + "\n" +
-                "多半是 Steam 更新了游戏，或者你点过「验证游戏文件的完整性」——\n" +
-                "那样游戏已经是原版了，把 " + ResName + " 删掉即可。",
-                "The restore data does not match the current PCK. Nothing was changed.\n  " + why + "\n" +
-                "Most likely Steam updated the game, or you ran \"Verify integrity of game files\" —\n" +
-                "in that case the game is already vanilla; just delete " + ResName + "."));
-
-        using (var fs = new FileStream(pckPath, FileMode.Open, FileAccess.ReadWrite))
+        string expected = VerifyRestore(fs, d);
+        if (fs.Length == d.OrigLength) return expected; // Already restored, including by Steam.
+        string fingerprint = newRecord == null ? null : WriteRestore(newRecord, d, false);
+        var idx = ReadIndex(fs);
+        var bw = new BinaryWriter(fs);
+        foreach (var kv in d.Orig)
         {
-            var idx = ReadIndex(fs);
-            var bw = new BinaryWriter(fs);
-            foreach (var kv in d.Orig)
-            {
-                var e = idx.Entries[kv.Key];       // RestoreApplies 已保证存在
-                fs.Position = e.FieldPos;
-                bw.Write(kv.Value.Offset);
-                bw.Write(kv.Value.Size);
-                bw.Write(kv.Value.Md5);
-            }
-            bw.Flush();
-            fs.SetLength(d.OrigLength);      // 砍掉追加的那一段
-            fs.Flush(true);
+            fs.Position = idx.Entries[kv.Key].FieldPos;
+            bw.Write(kv.Value.Offset);
+            bw.Write(kv.Value.Size);
+            bw.Write(kv.Value.Md5);
         }
+        bw.Flush();
+        fs.SetLength(d.OrigLength);
+        fs.Flush(true);
+        string restored = Sha256(fs);
+        if (restored != expected)
+            throw new IOException(L.T(
+                "还原结果校验失败，已保留还原记录。请通过 Steam 验证游戏文件完整性。",
+                "Restored PCK checksum mismatch. The restore record was retained. Verify game files in Steam."));
+        if (newRecord != null) RetireRestore(newRecord, fingerprint);
+        return restored;
+    }
+
+    static string TryRestoreRecord(FileStream live, string path, out string why)
+    {
+        why = null;
+        string restored, fingerprint;
+        // Other readers can block retirement of this record. Discover that
+        // conflict before applying the index or truncating the live PCK.
+        using (var record = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            RestoreData data;
+            try { data = ReadRestore(record); }
+            catch (Exception ex) { why = ex.Message; return null; }
+            fingerprint = Sha256(record);
+            try { restored = ApplyRestore(live, data); }
+            catch (InvalidDataException ex) { why = ex.Message; return null; }
+        }
+        try { RetireRestore(path, fingerprint); }
+        catch (IOException ex)
+        {
+            throw new IOException(L.T(
+                "已恢复并校验安装前的数据包，但未能清理还原记录。请保留记录并重新检查状态。",
+                "The pre-install PCK was restored and verified, but record cleanup failed. Keep the record and recheck the installation.") + " " + ex.Message, ex);
+        }
+        return restored;
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -992,70 +1214,95 @@ static class Core
         using (var gate = new OperationLock(gameDir)) InstallLocked(gameDir, force, say);
     }
 
+    static InvalidDataException LegacyMismatch(Exception inner)
+    {
+        return new InvalidDataException(L.T(
+            "当前数据包与旧备份、当前版本补丁或还原记录不匹配。未改动文件。若之前安装的是更早版本的 Overtime 且缺少还原记录，请改用旧版安装包卸载，或通过 Steam 验证游戏文件完整性（建议先保留备份）。",
+            "Cannot match the current PCK to the backup, current payload or restore record. No files changed. If an older Overtime version is installed without a restore record, uninstall with that version or verify game files in Steam (keep the backup)."), inner);
+    }
+
+    // A matching backup proves only the baseline. Check the actual installed script bytes too.
+    static RestoreData LegacyRecord(FileStream live, string bak, PayloadSnapshot payload)
+    {
+        var rec = new RestoreData { BaseSha = VanillaSha, GameVer = GameVersion, ModTag = payload.Tag };
+        var patches = payload.CopyPatches();
+        using (var backup = File.OpenRead(bak))
+        {
+            if (backup.Length != VanillaSize || Sha256(backup) != VanillaSha)
+                throw new InvalidDataException("Backup mismatch");
+            PreparePatch(backup, patches, rec);
+        }
+        VerifyPatched(live, patches, rec);
+        return rec;
+    }
+
+    static string RestoreLegacy(FileStream live, string bak, PayloadSnapshot payload, Action<string> say)
+    {
+        string dir = Path.GetDirectoryName(bak);
+        if (FindRes(dir).Length != 0) throw LegacyMismatch(new InvalidDataException("Stale restore record"));
+        string record = Path.Combine(dir, ResName);
+        RestoreData rec = LegacyRecord(live, bak, payload);
+        say(L.T("已确认旧备份和当前补丁，正在还原…", "Verified backup and installed payload. Restoring..."));
+        return ApplyRestore(live, rec, record);
+    }
+
     static void InstallLocked(string gameDir, bool force, Action<string> say)
     {
-        // 此处必须在 Preflight / 升级还原 / 任何游戏目录写入之前。
+        // Load the complete payload before preflight or any game directory write.
         var payload = LoadPayload();
-        var patches = payload.CopyPatches();
         string live = Path.Combine(gameDir, PckName);
-        string res  = Path.Combine(gameDir, ResName);   // 写：永远用新名
-        string cur  = FindRes(gameDir);                 // 读：现场那个（可能是旧名）
-        string bak  = Path.Combine(gameDir, BakName);
-	    bool revertedPrevious = false;
-
-        ValidateTargets(live, patches);   // 旧 mod 仍在时先证明所有目标存在
         PreflightWritable(gameDir, live);
+        if (FindRes(gameDir).Length > 0)
+            say(L.T("[1/4] 先还原上一次的安装…", "[1/4] Reverting the previous install first..."));
+        using (var fs = new FileStream(live, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            InstallOpen(gameDir, fs, payload, force, say);
+    }
 
-        // 已经装过 → 先原样还原回去，再从干净的包重打。
-        // 不这么做的话补丁会一层层叠上去，包越来越大。
+    static void InstallOpen(string gameDir, FileStream live, PayloadSnapshot payload, bool force, Action<string> say)
+    {
+        var patches = payload.CopyPatches();
+        string res = Path.Combine(gameDir, ResName);
+        string cur = FindRes(gameDir);
+        string bak = Path.Combine(gameDir, BakName);
+        ValidateTargets(live, patches);   // 旧 mod 仍在时先证明所有目标存在
+        string sha = null;
+        bool revertedPrevious = false;
         if (cur.Length > 0)
         {
-            RestoreData old = null;
-            string why = null;
-            try { old = ReadRestore(cur); } catch (Exception ex) { why = ex.Message; }
-
-            if (old != null && RestoreApplies(live, old, out why))
+            string why;
+            sha = TryRestoreRecord(live, cur, out why);
+            revertedPrevious = sha != null;
+            if (!revertedPrevious)
             {
-                say(L.T("[1/4] 先还原上一次的安装…", "[1/4] Reverting the previous install first..."));
-                ApplyRestore(live, old);
-                revertedPrevious = true;
-                File.Delete(cur);
-            }
-            else
-            {
-                // 现场跟记录对不上（Steam 更新、或用户点过「验证游戏文件的完整性」）。
-                // 拿它去改包会写坏文件，所以只忽略、不使用；
-                // 当前这份包到底能不能装，交给下面那道原版校验判。
-                say(L.T("[1/4] 上次的还原数据跟当前数据包对不上，已忽略（" + why + "）",
-                        "[1/4] Stale restore data ignored (" + why + ")"));
+                // Only a verified clean game may supersede a stale record. Preserve it as .previous.
+                if (live.Length != VanillaSize || (sha = Sha256(live)) != VanillaSha)
+                    throw new InvalidDataException(L.T("还原记录无法使用，未改动文件。", "The restore record is unusable. No files changed. ") + why);
             }
         }
         else if (File.Exists(bak))
         {
-            // 旧版的 605 MB 整包备份：**必须验哈希**。
-            // 🩸 老版本安装器在这里只判存在、不验内容 —— 游戏更新之后重装，
-            //    会把旧版本的数据包盖到新游戏上。这条就是修那个 bug。
-            say(L.T("[1/4] 发现旧版整包备份，校验中（约十几秒）…",
-                    "[1/4] Found a legacy full backup, verifying (~15s)..."));
-            string bs = Sha256(bak);
-            if (bs != VanillaSha)
-                throw new Exception(L.T(
-                    "旧版备份 " + BakName + " 不是本 mod 认识的原版，**没有动你的文件**。\n" +
-                    "  多半是游戏更新过、而那份备份还是旧版本的。\n" +
-                    "  处理：把它删掉，然后用 Steam「验证游戏文件的完整性」拿回当前版本的原版。",
-                    "Legacy backup " + BakName + " is not the vanilla build this mod knows. Nothing was changed.\n" +
-                    "  Most likely the game updated while that backup is from an older version.\n" +
-                    "  Fix: delete it, then use Steam's \"Verify integrity of game files\"."));
-            File.Copy(bak, live, true);
-            revertedPrevious = true;
-            say(L.T("      ✓ 已从旧备份还原到原版", "      OK, restored to vanilla from the legacy backup"));
+            if (live.Length == VanillaSize) sha = Sha256(live);
+            if (sha != VanillaSha)
+            {
+                try
+                {
+                    sha = RestoreLegacy(live, bak, payload, say);
+                    revertedPrevious = true;
+                }
+                catch (InvalidDataException ex)
+                {
+                    if (!force) throw LegacyMismatch(ex);
+                    say(L.T("[1/4] --force 已跳过不匹配的旧备份。卸载只会恢复到此次安装前的状态，请保留备份。",
+                            "[1/4] --force skipped the unmatched legacy backup. Uninstall restores only this input PCK. Keep the backup."));
+                }
+            }
         }
 
         // 现在这份包应该是干净原版了，验一下
         say(L.T("[2/4] 校验当前数据包是不是原版（约十几秒）…",
                 "[2/4] Verifying the current PCK is vanilla (~15s)..."));
-        long sz = new FileInfo(live).Length;
-        string sha = Sha256(live);
+        long sz = live.Length;
+        if (sha == null) sha = Sha256(live);
         bool verified = (sha == VanillaSha);
 
         if (!verified)
@@ -1097,22 +1344,27 @@ static class Core
 
         PreparePatch(live, patches, rec);
         // 先落盘并刷新恢复依据，再改 PCK；v2 记录可验证并恢复部分追加/索引写入。
-        WriteRestore(res, rec);
+        string fingerprint = WriteRestore(res, rec);
+        var write = new CurrentWrite(live, rec);
         var sw = Stopwatch.StartNew();
         int n;
         try
         {
-            n = PatchPck(live, patches, rec);
-            say(L.T("[4/4] 写入自检…", "[4/4] Verifying what was written..."));
-            VerifyPatched(live, patches);
+            using (var record = File.OpenRead(res))
+            {
+                if (Sha256(record) != fingerprint) throw new IOException("Restore record changed before writing");
+                n = PatchPck(write, patches);
+                say(L.T("[4/4] 写入自检…", "[4/4] Verifying what was written..."));
+                VerifyPatched(live, patches, rec);
+            }
         }
         catch (Exception failure)
         {
             string recovery;
             try
             {
-                ApplyRestore(live, rec);
-                if (Sha256(live) != rec.BaseSha) throw new IOException("Rollback checksum mismatch");
+                write.Rollback();
+                if (Sha256(res) != fingerprint) throw new IOException("Restore record changed during rollback");
                 string evidence = res + ".failed-" + Guid.NewGuid().ToString("N");
                 File.Move(res, evidence);
                 recovery = L.T("已还原到本次写入前的基线（升级时是还原后的原版，不是旧 mod）。恢复记录保留在：", "Restored to the baseline before this write (for an upgrade, the reverted base, not the previous mod). Recovery evidence: ") + evidence;
@@ -1130,8 +1382,8 @@ static class Core
                 "Done: " + n + " files replaced in " + sw.Elapsed.TotalSeconds.ToString("0.0") + "s"));
 
         if (File.Exists(bak))
-            say(L.T("提示：现在还原只需要 " + ResName + "（几 KB），那份 605 MB 的 " + BakName + " 可以删了。",
-                    "Note: reverting now only needs " + ResName + " (a few KB); the 605 MB " + BakName + " can be deleted."));
+            say(L.T("请保留还原记录 " + ResName + " 和旧备份 " + BakName + "。",
+                    "Keep the restore record " + ResName + " and backup " + BakName + "."));
     }
 
     public static void Uninstall(string gameDir, Action<string> say)
@@ -1147,67 +1399,34 @@ static class Core
 
         PreflightWritable(gameDir, live);
 
-        string stale = null;
         if (res.Length > 0)
+            say(L.T("正在还原安装前的数据包…", "Restoring vanilla or the recorded pre-install PCK..."));
+
+        string stale = null;
+        using (var fs = new FileStream(live, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
         {
-            RestoreData d = null;
-            try { d = ReadRestore(res); } catch (Exception ex) { stale = ex.Message; }
-
-            // 对不上就别硬来 —— 下面还有整包备份那条路，实在不行让 Steam 修
-            if (d != null && !RestoreApplies(live, d, out stale)) d = null;
-
-            if (d != null)
+            res = FindRes(gameDir);
+            string restored = res.Length == 0 ? null : TryRestoreRecord(fs, res, out stale);
+            if (restored == null && fs.Length == VanillaSize && Sha256(fs) == VanillaSha)
             {
-                say(L.T("正在还原原版…", "Restoring vanilla..."));
-                ApplyRestore(live, d);
-
-                if (!string.IsNullOrEmpty(d.BaseSha))
-                {
-                    say(L.T("校验还原结果（约十几秒）…", "Verifying the restored file (~15s)..."));
-                    string sha = Sha256(live);
-                    if (sha != d.BaseSha)
-                        throw new Exception(L.T(
-                            "还原完的数据包跟原版指纹对不上：\n  期望 " + d.BaseSha + "\n  实际 " + sha +
-                            "\n用 Steam「验证游戏文件的完整性」可以拿回原版。",
-                            "The restored PCK does not match the vanilla fingerprint:\n  expected " + d.BaseSha +
-                            "\n  actual   " + sha + "\nUse Steam's \"Verify integrity of game files\" to recover."));
-                    say(d.BaseSha == VanillaSha ? L.T("      ✓ 逐字节等于原版 " + GameVersion,
-                            "      OK, byte-for-byte identical to vanilla " + GameVersion) : L.T("      ✓ 逐字节等于安装前的基线", "      OK, byte-for-byte identical to the pre-install baseline"));
-                }
-                File.Delete(res);
-                say("");
-                say(L.T("✓ 已还原成原版，现在可以跟没装 mod 的朋友一起玩了。",
-                        "Reverted to vanilla. You can play with unmodded friends now."));
+                say(L.T("✓ 当前已经是原版了，无需还原。", "Already vanilla, nothing to revert."));
                 return;
             }
-        }
-
-        if (File.Exists(bak))
-        {
-            say(L.T("用旧版整包备份还原，先校验（约十几秒）…",
-                    "Restoring from the legacy full backup, verifying first (~15s)..."));
-            if (Sha256(bak) != VanillaSha)
-                throw new Exception(L.T(
-                    "旧版备份不是本 mod 认识的原版，**没有动你的文件**。\n" +
-                    "用 Steam「验证游戏文件的完整性」拿回原版。",
-                    "The legacy backup is not the vanilla build this mod knows. Nothing was changed.\n" +
-                    "Use Steam's \"Verify integrity of game files\"."));
-            File.Copy(bak, live, true);
-            say("");
-            say(L.T("✓ 已还原成原版。", "Reverted to vanilla."));
-            return;
-        }
-
-        // 走到这儿没有可用的还原手段。先看看是不是根本不用还原 ——
-        // 用户点过 Steam「验证游戏文件的完整性」之后就是这个状态：包已经是原版，
-        // 只剩一个用不上的 mp8_restore.dat。这种情况该报喜，不该报错。
-        var now = Detect(gameDir);
-        if (now.Kind == Kind.Vanilla)
-        {
-            if (res.Length > 0) { try { File.Delete(res); } catch { } }
-            say(L.T("✓ 当前已经是原版了，不用还原（顺手清掉了用不上的还原数据）。",
-                    "Already vanilla, nothing to revert (removed the stale restore data)."));
-            return;
+            if (restored == null && File.Exists(bak))
+            {
+                // Do not mask the missing or corrupt package error with a mismatch message.
+                if (res.Length != 0) throw LegacyMismatch(new InvalidDataException(stale));
+                var payload = LoadPayload();
+                try { restored = RestoreLegacy(fs, bak, payload, say); }
+                catch (InvalidDataException ex) { throw LegacyMismatch(ex); }
+            }
+            if (restored != null)
+            {
+                say(restored == VanillaSha
+                    ? L.T("✓ 已还原成原版，逐字节等于 " + GameVersion + "。", "Reverted to vanilla. Byte-for-byte identical to " + GameVersion + ".")
+                    : L.T("✓ 已恢复并校验安装前的数据包。", "Restored and verified the pre-install PCK."));
+                return;
+            }
         }
 
         throw new Exception(L.T(
@@ -1338,8 +1557,23 @@ static class Installer
     static int Main(string[] args)
     {
         L.Auto();
+        // Windows 的输出代码页由同一控制台的进程共享，帮助和报错早退也要还原。
+        Encoding original = null;
+        try { original = Console.OutputEncoding; } catch { }
+        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
+        try { return Run(args); }
+        finally
+        {
+            if (original != null)
+            {
+                try { Console.OutputEncoding = original; } catch { }
+            }
+        }
+    }
 
-        bool uninstall = false, force = false, status = false, validate = false, verifyPackage = false;
+    static int Run(string[] args)
+    {
+        bool uninstall = false, force = false, status = false, validate = false, verifyPackage = false, showHelp = false;
         string gameDir = null;
 
         for (int i = 0; i < args.Length; i++)
@@ -1353,11 +1587,11 @@ static class Installer
             else if (a == "--no-pause") pause = false;
             else if (a == "--lang" && i + 1 < args.Length) L.Zh = (args[++i].ToLowerInvariant() == "zh");
             else if ((a == "--game" || a == "-g") && i + 1 < args.Length) gameDir = args[++i];
-            else if (a == "--help" || a == "-h" || a == "/?") { Usage(); return 0; }
+            else if (a == "--help" || a == "-h" || a == "/?") { showHelp = true; }
             else { Console.WriteLine("unknown argument: " + args[i]); Usage(); return Done(2); }
         }
+        if (showHelp) { Usage(); return 0; }
 
-        try { Console.OutputEncoding = Encoding.UTF8; } catch { }
         Line(L.T("Machine Party-Overtime（8 人联机 + 全面重平衡）",
                  "Machine Party-Overtime - 8 players & rebalance"), ConsoleColor.Green);
         Console.WriteLine(L.T("适用游戏版本：", "Target game version: ") + Core.GameVersion +
@@ -1379,10 +1613,10 @@ static class Installer
             if (gameDir == null || !File.Exists(Path.Combine(gameDir, Core.PckName)))
                 return Fail(L.T(
                     "没找到 Machine Party 的安装目录。\n用 --game 手动指定，例如：\n" +
-                    "  mp8_install.exe --game \"D:\\Steam\\" + Core.GameRel + "\"\n" +
+                    "  overtime_install.exe --game \"D:\\Steam\\" + Core.GameRel + "\"\n" +
                     "（Steam 里右键游戏 → 管理 → 浏览本地文件，打开的就是那个目录）",
                     "Could not find the Machine Party install folder.\nSpecify it with --game, e.g.\n" +
-                    "  mp8_install.exe --game \"D:\\Steam\\" + Core.GameRel + "\"\n" +
+                    "  overtime_install.exe --game \"D:\\Steam\\" + Core.GameRel + "\"\n" +
                     "(In Steam: right click the game -> Manage -> Browse local files.)"));
 
             Console.WriteLine(L.T("游戏目录：", "Game folder: ") + gameDir);
@@ -1471,7 +1705,16 @@ static class Installer
                 if (st.Note.Length > 0) Console.WriteLine("        " + st.Note);
                 break;
         }
-        Console.WriteLine(L.T("还原数据：", "Restore:  ") + (st.HasRestore ? Path.GetFileName(Core.FindRes(gameDir)) : "-"));
+        string resDisplay = "-";
+        if (st.HasRestore)
+        {
+            string resFile = Path.GetFileName(Core.FindRes(gameDir));
+            if (st.RestoreStatus == Core.RestoreState.Valid) resDisplay = resFile + L.T("（可用）", " (valid)");
+            else if (st.RestoreStatus == Core.RestoreState.Unreadable) resDisplay = resFile + L.T("（无法读取）", " (unreadable)");
+            else if (st.RestoreStatus == Core.RestoreState.Mismatch) resDisplay = resFile + L.T("（与当前包不匹配）", " (mismatch)");
+            else resDisplay = resFile;
+        }
+        Console.WriteLine(L.T("还原数据：", "Restore:  ") + resDisplay);
         Console.WriteLine(L.T("旧版备份：", "Legacy:   ") + (st.HasLegacy ? Core.BakName + " (605 MB)" : "-"));
         Console.WriteLine(L.T("日志：  ", "Log:      ") + Core.LogPath);
         if (st.PayloadError.Length > 0) Console.WriteLine(st.PayloadError);
@@ -1513,20 +1756,22 @@ static class Installer
         Console.WriteLine(L.T("用法：", "Usage:"));
         Console.WriteLine(L.T("  overtime_install.exe --verify-package  只验证同目录补丁包，不操作游戏",
                               "  overtime_install.exe --verify-package  validate the adjacent payload without accessing the game"));
-        Console.WriteLine(L.T("  mp8_install.exe                 安装（自动找 Steam 里的游戏）",
-                              "  mp8_install.exe                 install (auto-detects the game)"));
-        Console.WriteLine(L.T("  mp8_install.exe --uninstall     还原成原版",
-                              "  mp8_install.exe --uninstall     revert to vanilla"));
-        Console.WriteLine(L.T("  mp8_install.exe --status        只看当前状态，不改任何东西",
-                              "  mp8_install.exe --status        show current state, change nothing"));
-        Console.WriteLine(L.T("  mp8_install.exe --game \"<目录>\"  手动指定游戏目录",
-                              "  mp8_install.exe --game \"<dir>\"   set the game folder manually"));
-        Console.WriteLine(L.T("  mp8_install.exe --validate      让 Steam 校验游戏文件（拿回原版）",
-                              "  mp8_install.exe --validate      ask Steam to verify game files"));
-        Console.WriteLine(L.T("  mp8_install.exe --lang en|zh    界面语言",
-                              "  mp8_install.exe --lang en|zh    interface language"));
-        Console.WriteLine(L.T("  mp8_install.exe --force         跳过原版校验（后果自负）",
-                              "  mp8_install.exe --force         skip the vanilla check (at your own risk)"));
+        Console.WriteLine(L.T("  overtime_install.exe                   安装或升级（自动找 Steam 里的游戏）",
+                              "  overtime_install.exe                   install or upgrade (auto-detects the game)"));
+        Console.WriteLine(L.T("  overtime_install.exe --uninstall       还原成原版",
+                              "  overtime_install.exe --uninstall       revert to vanilla"));
+        Console.WriteLine(L.T("  overtime_install.exe --status          只看当前状态，不改任何东西",
+                              "  overtime_install.exe --status          show current state, change nothing"));
+        Console.WriteLine(L.T("  overtime_install.exe --game \"<目录>\"   手动指定游戏目录",
+                              "  overtime_install.exe --game \"<dir>\"    set the game folder manually"));
+        Console.WriteLine(L.T("  overtime_install.exe --validate        让 Steam 校验游戏文件（拿回原版）",
+                              "  overtime_install.exe --validate        ask Steam to verify game files"));
+        Console.WriteLine(L.T("  overtime_install.exe --lang en|zh      界面语言",
+                              "  overtime_install.exe --lang en|zh      interface language"));
+        Console.WriteLine(L.T("  overtime_install.exe --no-pause        结束后不等待按键（脚本调用用）",
+                              "  overtime_install.exe --no-pause        exit without waiting for a key press"));
+        Console.WriteLine(L.T("  overtime_install.exe --force           跳过原版校验（后果自负）",
+                              "  overtime_install.exe --force           skip the vanilla check (at your own risk)"));
     }
 }
 #endif
@@ -1593,6 +1838,7 @@ class MainForm : Form
     bool detecting, statusReady;
     int detectionVersion;
     readonly Func<string, Core.State> detector;
+    readonly Icon appIcon;
     public bool LanguageChanged { get; private set; }
     public string SelectedGameDirectory { get; private set; }
 
@@ -1632,6 +1878,12 @@ class MainForm : Form
         ClientSize = new Size(580, 506);
         BackColor = Color.White;
         Font = F(9f, FontStyle.Regular);
+        try
+        {
+            appIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            if (appIcon != null) Icon = appIcon;
+        }
+        catch { }
 
         // ── 顶栏 ───────────────────────────────────────────────────────
         var header = new Panel();
@@ -1918,6 +2170,15 @@ class MainForm : Form
             st.Length, st.HasRestore, st.HasLegacy, Dir));
         toggleBtn.Enabled = true;
         toggleBtn.ForeColor = Color.White;
+        if (st.Kind != Core.Kind.Vanilla && st.Kind != Core.Kind.Missing && !st.CanUninstall)
+        {
+            SetState(L.T("无法安全还原", "Restore unavailable"), Caution, st.Note);
+            toggleBtn.Text = L.T("无法还原", "Restore unavailable");
+            toggleBtn.Enabled = false;
+            toggleBtn.BackColor = Ghost;
+            toggleBtn.ForeColor = Muted;
+            return;
+        }
 
         switch (st.Kind)
         {
@@ -1984,6 +2245,8 @@ class MainForm : Form
                 }
                 break;
         }
+        if (st.CanUninstall && !st.RestoresVanilla && st.Kind != Core.Kind.OldVersion)
+            toggleBtn.Text = L.T("恢复安装前状态", "Restore previous PCK");
         if (st.PayloadError.Length > 0 && !st.CanUninstall)
         {
             toggleBtn.Enabled = false;
@@ -1994,7 +2257,7 @@ class MainForm : Form
 
     void Toggle()
     {
-        if (Dir == null || busy || !statusReady) return;
+        if (Dir == null || busy || !statusReady || !toggleBtn.Enabled) return;
         // 别叫 busy：MainForm 已经有个 bool busy 字段（「处理中」标志），
         // 局部同名会把它遮住，后面那句 busy = true 就直接编译不过。
         string blocked = Core.BusyReason(Dir);
@@ -2052,6 +2315,12 @@ class MainForm : Form
         });
         th.IsBackground = true;
         th.Start();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && appIcon != null) appIcon.Dispose();
+        base.Dispose(disposing);
     }
 }
 #endif

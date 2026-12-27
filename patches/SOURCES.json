@@ -1,0 +1,382 @@
+[
+    {
+        "path":  "patch/addons/multiplayer_input/multiplayer_input.gd",
+        "sha256":  "BF121730381EE2CB46F987A36AA2FCF864E49EF21751AB9F3FF19CDF4D70DEA7",
+        "patchSha256":  "146996B705860E833C4CE0A9D83A23AD6DC208EE609F6FFB7282163D2A73CF03"
+    },
+    {
+        "path":  "patch/minigames/burn_recycle/components/player/burn_recycle_player.gd",
+        "sha256":  "F5B813D552D86C450E3141D6281BB68F16E994F3392608654528640AF637F7C0",
+        "patchSha256":  "7741DE43C59383D64A69B04719DDE366DFBBAFAF8FA366025F6092E4B9B43612"
+    },
+    {
+        "path":  "patch/minigames/burn_recycle/scripts/burn_recycle.gd",
+        "sha256":  "67F64B70A83CAAF40F488EB7824CFBC16AE8D9E337BB5BCCFD3C0B3D4C73E141",
+        "patchSha256":  "61E63E065BCE12B86E6FEB7714BA057267ED53A6F59B75F0785091CBED79EB0B"
+    },
+    {
+        "path":  "patch/minigames/burn_recycle/scripts/burn_recycle_local_handler.gd",
+        "sha256":  "9243B7DEAE045D4BCAFD577DD9C5D05B996529F77D9BF50661F1BA7709C4AFC1",
+        "patchSha256":  "DA4CBB705C9C47B740DCD08AF6D42107DA7420A487742CE11597B97661EF1908"
+    },
+    {
+        "path":  "patch/minigames/chisel_gauntlet_multiplayer/components/player/components/interaction_handler/interaction_handler.gd",
+        "sha256":  "E1A757AC705D8F920E8C60C98EBC841A98F1F732F2233DAA6310817FFD1E13AB",
+        "patchSha256":  "B39F69D566B5B113673DA1B81AE1A162E8F4991EBA82F1A6283DDC312FF1FD5E"
+    },
+    {
+        "path":  "patch/minigames/chisel_gauntlet_multiplayer/components/player/scripts/chisel_gauntlet_player.gd",
+        "sha256":  "874454DAAB84A741A12560095210F2610C1B90189518E42DC9D5438686E3FE96",
+        "patchSha256":  "D8360E089127A2F0F9C9C20BB65A0AF132D72A65858E19EB4E5CBB89B8B5871D"
+    },
+    {
+        "path":  "patch/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet.gd",
+        "sha256":  "E9FA634D221F76690B18795542F05CF53296CD4CF433E1B8B85AD8518F7EE6F2",
+        "patchSha256":  "9330F810817D5388DA3A4383B04AC21BB0D9DD8D9C932B5C6D8B3B55D333F931"
+    },
+    {
+        "path":  "patch/minigames/chisel_gauntlet_multiplayer/scripts/chisel_gauntlet_local_handler.gd",
+        "sha256":  "BB9B0BD8CD0E4B223BF3FEA6C7BFAB3BAE407B30702B504D92D60F2D99A5BFF8",
+        "patchSha256":  "283AA9DBD6AA547EBD7ECDA1EB43F68E8087EBC906FD7068EB1C9BA1D10C1AEA"
+    },
+    {
+        "path":  "patch/minigames/chisel_gauntlet_multiplayer/states/round_eliminate.gd",
+        "sha256":  "829433DCC74D1222822B9CE2EFDEDFAFCAFFCDEA5622ED7793B2B85C3F447B72",
+        "patchSha256":  "0776184589B883195198D6ABB39D11019EEDD410542DA0585590F5776C61E0D4"
+    },
+    {
+        "path":  "patch/minigames/disco_dodge/scrips/disco_dodge.gd",
+        "sha256":  "73564E57AE92CBB4F88D8E82D2B1D6AC133F99EE6429F592FDDF46A97C35F751",
+        "patchSha256":  "6223B418385879CEAC055A9A81E9757A4B31CB8658572039028E9545CE571AC6"
+    },
+    {
+        "path":  "patch/minigames/duck_hunt/components/duck_player/scripts/duck_player.gd",
+        "sha256":  "8202E98FF9011162CAC997324310E6E3EED9E09E6349B1A81D20F9AB7C0496E3",
+        "patchSha256":  "99747FE47CE5677602251AB4306271E219D253E790B755AE290A3AD5B725E868"
+    },
+    {
+        "path":  "patch/minigames/duck_hunt/components/hunter_player/scripts/hunter_player.gd",
+        "sha256":  "956681306C706DF36C2E6730735BB59CB2CA8845FE4149AF0990150B8669ED10",
+        "patchSha256":  "315C47C8223FC71DBEEF7D8649C9DD01C2620C8B5E9A3782AB391F7E2CA6286B"
+    },
+    {
+        "path":  "patch/minigames/duck_hunt/scripts/duck_hunt.gd",
+        "sha256":  "A908BF834EA4E10B6FEB6A6E62990D34E27D230EF5575CFF110CAC7202687406",
+        "patchSha256":  "A1EEB725B101756CDCED601E785C76F0DC1B583B754A3CCA6F0FAE277ECAE676"
+    },
+    {
+        "path":  "patch/minigames/duck_hunt/scripts/duck_hunt_local_handler.gd",
+        "sha256":  "1768BDA9FE5B0174A80CE8841C06966493446DE03C96AF780131E3F859DFF578",
+        "patchSha256":  "F910099D115C18DE4C175BFC8C3B87B2A25B32E8038E5337A293A2DF1A32BC74"
+    },
+    {
+        "path":  "patch/minigames/duck_hunt/states/play_state.gd",
+        "sha256":  "CF9FD7E4BC41ED8504F22C465C607E7B6135C1302AA04534C85BF1DC9D9DC6C1",
+        "patchSha256":  "6F380C73965422C172AA6E804925BD80F81903A8510F7FAA1A1F27F97175EC6A"
+    },
+    {
+        "path":  "patch/minigames/duck_hunt/states/role_reveal_state.gd",
+        "sha256":  "CA0BDD040A691944BE1E3305300503D3DD7EE698AB633F2D6B2BDE41F94D577D",
+        "patchSha256":  "F3E0E603AF8C735A0B3274E0E4DBBE09B66D55FC03AB36CECDC0CE622E63E333"
+    },
+    {
+        "path":  "patch/minigames/dvd_roomba/scripts/dvd_roomba.gd",
+        "sha256":  "CADB4DDBA4237C50645DF546447614CB914AFA00A635C38325E7D48B93C8226A",
+        "patchSha256":  "E765759CC842432BED38C268A02975A59A7560C2A2E193C9DBDDA6994FD7A5E1"
+    },
+    {
+        "path":  "patch/minigames/escalator_pit/components/player/scripts/escalator_pit_player.gd",
+        "sha256":  "935795BF16921B88DACEB5BD155D9B52B89D77ABA74F44C678F32871A734760A",
+        "patchSha256":  "5170AD27A7DEFB7D9AC9FCB78C46EAE41D759668C25CB8639D138117F5862750"
+    },
+    {
+        "path":  "patch/minigames/escalator_pit/scripts/escalator_pit.gd",
+        "sha256":  "241CF68C5AEEEA0ED8B2D935134F8CB8CA33D5A1BAAA79DD1ED877EC4FF2B3F4",
+        "patchSha256":  "505674A68FB0D2A34A380BA017A173C37E50ECB11CDD6EF4CEC1DA4BCD4C4E2A"
+    },
+    {
+        "path":  "patch/minigames/exploding_collar_race/components/legs cut off/customization_assigner_legs.gd",
+        "sha256":  "524C9CF788821D8ABC4962E019F728F9272C386E51DD5D0F9194BA6CAC80F895",
+        "patchSha256":  "E690D3079B4D6D49A136A9CF55EF2EA243E022D31B828D6022B5BD992CF079D3"
+    },
+    {
+        "path":  "patch/minigames/exploding_collar_race/components/player/scripts/blood_trail.gd",
+        "sha256":  "6AE64677F92F5EEE5FAB16DF63BAFD6CA981C7A342E23BDD6A2999D9C3FB9933",
+        "patchSha256":  "A68417C5C13DDBEBC4B5679680B5583305A4A6DE75A3D54F8CE775FCB1B73FE5"
+    },
+    {
+        "path":  "patch/minigames/exploding_collar_race/components/player/scripts/exploding_collar_race_player.gd",
+        "sha256":  "A46C640F46BCB470B042D087874BD2B0A384A1DB4E21837C00328368815436C5",
+        "patchSha256":  "216099D6ACEC8A01851E421406B23AEBC0C7602946A08F44B3C2BB5830EF00FA"
+    },
+    {
+        "path":  "patch/minigames/exploding_collar_race/scripts/exploding_collar_race.gd",
+        "sha256":  "B2B5BC01A7F5CA26CC34E73DFA94E326862AB5FB043E40FCCD6669E4A308EA4E",
+        "patchSha256":  "A3C50C128D0CA6F59695C8A3CDCF5B11AC1D98385A2063304C1DEA7705A8E58A"
+    },
+    {
+        "path":  "patch/minigames/forklift_certified/components/delivery_area/forklift_certified_delivery_area.gd",
+        "sha256":  "D531FE8E26F231432E1D8DA20B57537922966092B6084641D86EA8492CE51B59",
+        "patchSha256":  "D19572B91A998165491884D895781A19B8057937BCC0955D6BFAF1534AE92066"
+    },
+    {
+        "path":  "patch/minigames/forklift_certified/components/vehicle/scripts/forklift_certified_vehicle.gd",
+        "sha256":  "2D8C692DE2D8C9DAF931F4409354E651C198FB318DC6D0A1F62B790061B3000E",
+        "patchSha256":  "6B2D59F54AB9A49FFE9E559AE955AD6757B650F0F9B1C9D5603A286A2D66C1F3"
+    },
+    {
+        "path":  "patch/minigames/forklift_certified/scripts/crate_manager.gd",
+        "sha256":  "01BD6E5006169C4BAEC64D7A71CE82CDBEA1630576444EE486C3BC7E486E4427",
+        "patchSha256":  "97FE79DC5014E6D23D59DA290ED366AF113CEBBB0DBBD2DCD9130CC88CFA12A9"
+    },
+    {
+        "path":  "patch/minigames/forklift_certified/scripts/forklift_certified.gd",
+        "sha256":  "D1438DA46FCEE8A05AA6B704A4AABB0342496A74E662C86CF5613A2E7C18E340",
+        "patchSha256":  "20B81AB37235CBB3A84A39DED5D7B607A29EC570F34A815FC91CCB8D6E2D7827"
+    },
+    {
+        "path":  "patch/minigames/green_pea/components/coach_handler/green_pea_coach.gd",
+        "sha256":  "3F82DF321BFA5964F61842CA72A24F952F82D24F126F507B0BC3A011582FFB5C",
+        "patchSha256":  "EA5570FBD51771B2366D4F1F0265940F77D7DBE660DB00766E4B128F1625C7B2"
+    },
+    {
+        "path":  "patch/minigames/green_pea/scripts/green_pea.gd",
+        "sha256":  "E94E7687F0FF506C380F1F1B9DDDA3446946595FEC4C2FBD16AD251932E36A2B",
+        "patchSha256":  "E41E53F879CC39F202C939DCFC068D465D40E333018322A76F2EA33CC9539042"
+    },
+    {
+        "path":  "patch/minigames/intermission_new/components/intermission_briefing_screen.gd",
+        "sha256":  "0D64ACC175D638159F726D037BCE0CE16CAA5036F5EEB8324EA7310EFE552862",
+        "patchSha256":  "D7776C19CC9A518D302B9D864F98B7300F93D1979727AFBF9E4C168CCBB3F2F7"
+    },
+    {
+        "path":  "patch/minigames/intermission_new/components/intermission_score_screen.gd",
+        "sha256":  "35BA317FD2CA65A2D63506C27E00E6908F664B8B4506ADD96944556E4BEE8DC5",
+        "patchSha256":  "D90FD934285AACC4C2DC85904DF7044B1140C3C188F993D8971FE436491421AB"
+    },
+    {
+        "path":  "patch/minigames/intermission_new/components/intermission_user_container.gd",
+        "sha256":  "B22AB63FF2D88134A92789DBFAEEB42EF3E302B2AFE7F4149B05DD83278C25EB",
+        "patchSha256":  "5E28B3ED51A00F6DBDA0A7D5957B6B085F0850ED0281F0AF778D68519114471D"
+    },
+    {
+        "path":  "patch/minigames/intermission_new/components/intermission_user_container_2d.gd",
+        "sha256":  "1AE737FFEA1BE2D9FBC8A34D9CF089755AB425E3830CE76F944AFE766583269D",
+        "patchSha256":  "196A32200ABF65336995EA177BA58FDB5B248AE08278A7AD8AFB104A6EC6CDA5"
+    },
+    {
+        "path":  "patch/minigames/intermission_new/components/user_container_order_manager.gd",
+        "sha256":  "F5B27AE4A825C84EC787CE3F95C781EBA19230643A76CA1E2A7F9C570507AF3A",
+        "patchSha256":  "7EB3594F768DB3159B435164B02DD6D443C32F80A0369580EC203C0E4A624678"
+    },
+    {
+        "path":  "patch/minigames/junk_platform/components/junk_cube_rigidbody/junk_platform_cube_rigidbody.gd",
+        "sha256":  "A44C71609BC0D5C4FECB9717435FFD6A5D2405FD4B9F78767117E9E0F378D9A0",
+        "patchSha256":  "B26E1FC3EB7FE3983E33D2CB018DA1E637513DB2A8D4B343B284464EB77319D1"
+    },
+    {
+        "path":  "patch/minigames/junk_platform/components/player/scripts/junk_platform_player.gd",
+        "sha256":  "CACF2AE78F49C515119F4F171C6BF2E047F42281A44CB3A80FEBD82A34DEF166",
+        "patchSha256":  "4FC9C819E145B0E1B1CABB1036B67A151718619C2FAD145CB78C4D360C4D58BF"
+    },
+    {
+        "path":  "patch/minigames/junk_platform/scripts/junk_handler.gd",
+        "sha256":  "C5489562BC3FE602D721FF061D46D51A89885ED7062DFBC18797F2B501692E0C",
+        "patchSha256":  "C33CF48122427221D19C0468A3214B24A2655E07B4F77575845193295B394A95"
+    },
+    {
+        "path":  "patch/minigames/junk_platform/scripts/junk_platform.gd",
+        "sha256":  "3E78C07358F5F6F488974D126D50CB670F618938902BCFC594BB8D54DF0536CC",
+        "patchSha256":  "860F5D8CA643F50B625CEB1786E71181D5BC6A1386C0FD62D603A7D9A9E4F49F"
+    },
+    {
+        "path":  "patch/minigames/junk_platform/scripts/junk_platform_compactor.gd",
+        "sha256":  "AB3B4AF31547FD6D47ADE8DE37FB14FDCFCDAB6CF89C1982B031692762003EAB",
+        "patchSha256":  "D71FAFF4F2B726D2AEA6B8F48A7D8B051D12993EF277BE7F1ECDFE1CC5F20A35"
+    },
+    {
+        "path":  "patch/minigames/knife_at_the_office/components/countdown_handler/countdown_handler.gd",
+        "sha256":  "1563BD00B548C8A6D0DD45CE39A9D7F15CEAB1854B8357AE30856168A27EA054",
+        "patchSha256":  "6270423F1E50E5C56F65123DC121DE6542597A6AA341DE14773AF64D68E5715E"
+    },
+    {
+        "path":  "patch/minigames/knife_at_the_office/components/player/scripts/knife_at_the_office_player.gd",
+        "sha256":  "17D07A766522EDF31F5341FBCC7DF62DA707EBC442B7C9C16572CD9109E56117",
+        "patchSha256":  "22AAC4F1769581F314697562FB9DEC5C393E90EF6EEDFE271DC01B50FBCBF647"
+    },
+    {
+        "path":  "patch/minigames/knife_at_the_office/scripts/knife_at_the_office.gd",
+        "sha256":  "7692F08BFEB68C22AB76DCAB6E7CE291F0BE0CA8F242F47359C60EE01845352D",
+        "patchSha256":  "92463FF3FD1C0B3910DA007DF3257119A727AF58090554747191BEACE789114F"
+    },
+    {
+        "path":  "patch/minigames/knife_at_the_office/scripts/knife_at_the_office_local_handler.gd",
+        "sha256":  "9830F333F0464758FA81FB462C6E6D4D77AB75130D9425D0771B623E2D894017",
+        "patchSha256":  "606BB5467D9297C763954138B642465233140E714BA4B53499BBD3AFB1214CB1"
+    },
+    {
+        "path":  "patch/minigames/manufacture_gun/components/player/scripts/manufacture_gun_player.gd",
+        "sha256":  "415EFAD3BD175C77A0821983EA2B0751EEF345F863E909D9A6A7E3B569B20931",
+        "patchSha256":  "52514742EFA84FAC9151F1FD3EE452712B445F75B5140EED7A4280F4863100A3"
+    },
+    {
+        "path":  "patch/minigames/manufacture_gun/scripts/manufacture_gun.gd",
+        "sha256":  "A005A4237698758D54EC21FDDB47C644DC8BBF886C895C144862A106DABEBE54",
+        "patchSha256":  "306141A3A9AC4A926106D57335DFF2F3D9FB42C8DC96F02160ECBEA707E3C4C0"
+    },
+    {
+        "path":  "patch/minigames/smoke_break/components/player/scripts/smoke_break_player.gd",
+        "sha256":  "667069CE4FB6D6D8EBCD798F1983741CDB63D087680D0745C444E727A14B2125",
+        "patchSha256":  "648142CE65056466F4AEDDC02BD564C5086A3A87BB7B0F0549AA838E087F0C00"
+    },
+    {
+        "path":  "patch/minigames/smoke_break/components/player/scripts/smoke_break_player_anim_handler.gd",
+        "sha256":  "32A222BC41507639A556FBC86EFC82509B4D36919A28D66FF170339B7547A609",
+        "patchSha256":  "6F306737DB60E3A9B9D83245EF359849F27AA35F4777A35E2788AFFFBD0BA9A3"
+    },
+    {
+        "path":  "patch/minigames/smoke_break/scripts/smoke_break.gd",
+        "sha256":  "6651225F7B29A14BE4A3361690287C098E41BA3D9A74D1B7C1963E1C5916C506",
+        "patchSha256":  "C6C30167FFCF2FF3B01870E3C0264E21879FB64F57EA67CDC85B9E0F538A716D"
+    },
+    {
+        "path":  "patch/minigames/smoke_break/scripts/smoke_break_trolley.gd",
+        "sha256":  "B4EAB69B77AE381B834A8AA9B364F98C3761F2380C628CD7F944A2FD73CBBC80",
+        "patchSha256":  "FBCA856E910C7EA560AEF09F52FCBBF98A4034B1D8DABCA2E18E28E3174ED542"
+    },
+    {
+        "path":  "patch/minigames/smoke_break/states/round_end_state.gd",
+        "sha256":  "36997C7CBC515CE147CD48D2789235DD71D30E81A8EA77DCC22A5C1D73026959",
+        "patchSha256":  "0D2885686CC1026D1B2C5E173C895E87C85AA947238C83B2C7D40596DF0A75F3"
+    },
+    {
+        "path":  "patch/minigames/smoke_break/states/round_play_state.gd",
+        "sha256":  "1AD6DC58FD2B65810AB5292E16FBC441787CFD0D102E691E1C188A4D20636196",
+        "patchSha256":  "67EBFFE5834B33888CB9CED528128BAE2075EC7A040E518AF6E09A4EB8B07F1F"
+    },
+    {
+        "path":  "patch/minigames/spine_breaker/components/device/spine_breaker_device.gd",
+        "sha256":  "55D4CC9B513EE3D2C0A7832D0395701BB180A66C09080AA8070015F33E0039EE",
+        "patchSha256":  "DCDDA742943E2B1C2FF39B488BDF9878B167F4D23B23014783F2DA4742F0F243"
+    },
+    {
+        "path":  "patch/minigames/spine_breaker/components/device/states/attached_state.gd",
+        "sha256":  "FD060529989A08D47515E9F03177F6BC50EA73974B15D0CD561BCADD34742956",
+        "patchSha256":  "442D2084F646688B05868CE0BDBDC96746C7AA61B4B84825C1BBFC317BB95968"
+    },
+    {
+        "path":  "patch/minigames/spine_breaker/components/device/states/break_spine_state.gd",
+        "sha256":  "A72962719A735A3C4CA8D524AE4C70F1014098C7C8B8A4075EFABBCD190BB213",
+        "patchSha256":  "34A9DF458DEB515FA13346C7BF7733047F4E2F49CB49E244E00A9207C51400A1"
+    },
+    {
+        "path":  "patch/minigames/spine_breaker/components/device/states/follow_state.gd",
+        "sha256":  "1B8A855DA002606684154D5EBB96011A1B55529D90E7D771B884AB2D0913767E",
+        "patchSha256":  "D9202F70561EEA9162A532D415BBA1017D00E7688B403C4F2BB3BD7B7D88AAFE"
+    },
+    {
+        "path":  "patch/minigames/spine_breaker/components/device/states/thrown_state.gd",
+        "sha256":  "A60969ACA21BAE8A6B75976387CB4E4DE83D1C135E9CFBEABA20475FC7524D8E",
+        "patchSha256":  "74567C41792A233732100B4AD3B6BD7C9530BED1AD58CC31BD252204E3CB9885"
+    },
+    {
+        "path":  "patch/minigames/spine_breaker/components/player/scripts/spine_breaker_player.gd",
+        "sha256":  "C561CAD408C82998462AFDD1A3BFAD47E475A2B80497AB47640AF1B8865FC030",
+        "patchSha256":  "ED4CA926819C21145ED1C017F6EF8C526E839E4F2A75D12308B02F3F846CE080"
+    },
+    {
+        "path":  "patch/minigames/spine_breaker/scripts/spine_breaker.gd",
+        "sha256":  "3C04FAF7A9E2506FA131FDCAC90CF896D187D88D18F819E246132AB1D1B43DB6",
+        "patchSha256":  "139CB23412B670BDB00A59337F9A0099F70D84E21E24F621600CC8F1DF603D64"
+    },
+    {
+        "path":  "patch/minigames/train_race/components/player/scripts/train_race_player.gd",
+        "sha256":  "B3C7ED924D9F031D5BDB3979C47696BF76943606CC9542EEEDB27FBC0061C3C3",
+        "patchSha256":  "364D450C3E02406885766C9311B38249EB43CF2F7FE1C460BEEB34B730CBB9F9"
+    },
+    {
+        "path":  "patch/minigames/train_race/scripts/train_race.gd",
+        "sha256":  "58226469B61F78515CAAC58FF684A842BB30864A4E2B24BBC3B7108ECAC7A370",
+        "patchSha256":  "8A18DD67205FB0A9604FE1C34F530ACCC71864295FF01562D4115002FD006DEC"
+    },
+    {
+        "path":  "patch/modules/minigame/components/overlay/scripts/minigame_overlay.gd",
+        "sha256":  "772866E6A40CE2F10E50A5FAD27A28BA5B4628A16248732742A64A5899F9D0FD",
+        "patchSha256":  "85CAA533F7D133312441AC517EDC1D42B936BB573D94A230437818D98FDB8C5C"
+    },
+    {
+        "path":  "patch/modules/minigame/minigame.gd",
+        "sha256":  "6933E1AC10605192B99C707C3A789390FA1BD9BCCF3B4BA3BD8AFA649837356E",
+        "patchSha256":  "E112425FF454E7510B62193821C9BD57DED09AA28E97B0AF3FD4285FA8537D77"
+    },
+    {
+        "path":  "patch/modules/multiplayer/network_manager.gd",
+        "sha256":  "3924DAC622072FF44DF50A94840181CEAB98B3E2F170B8F652475075321BE2A6",
+        "patchSha256":  "0A0FE470BF15B2D1F0E72B7426A6E466256D426FCCFD5D757301CA7F7E3C421A"
+    },
+    {
+        "path":  "patch/modules/multiplayer_lobby/multiplayer_menu.gd",
+        "sha256":  "0E54F6EC25A6B30CD759A60786CD747BBEEEA1D465BF22BC7945CB4DD96C6CC9",
+        "patchSha256":  "2915EEF0DAA12642F33642FA0E02CE53B0A1E02895887F099623F1536D71374D"
+    },
+    {
+        "path":  "patch/modules/player_presence/player_presence.gd",
+        "sha256":  "2FE7CFC5F9EADE65EA008F9D0569FDC37E1B9E5D0B334A613980B432E35DD049",
+        "patchSha256":  "6DC2E22F516D0D6677ACA01434BA2C2D405EE0A76566637F480362CF1CEE55D3"
+    },
+    {
+        "path":  "patch/scenes/bootstrap/scripts/bootstrap.gd",
+        "sha256":  "AFF37473C33E84D03156A594FA65D04D235FB3772800EA78AB8A8D24DF5E9CD1",
+        "patchSha256":  "DC214471448DACE9B097FA8750D6F56F7BE3B57DC7561B2D348507FA26ADCE13"
+    },
+    {
+        "path":  "patch/scenes/lobby/scripts/lobby_scene.gd",
+        "sha256":  "F64847F89D64E02141B7B59E2AF59014F3A006622E889CC4CB94CC53E00AE73E",
+        "patchSha256":  "1C9FE47730859AB7B7F36328F8945231D846EBA65890CD85437BF8E7329E606C"
+    },
+    {
+        "path":  "patch/scenes/local_game/script/local_game.gd",
+        "sha256":  "25B6E6F027F43A6863CE21DB7D613DA89D2552A930C84A1B32AC44AD8D1708E0",
+        "patchSha256":  "D3AB7A3ECB06B244A7CCC73464D476B170F7A52F9B09BE4CA64DBD507FA0C580"
+    },
+    {
+        "path":  "patch/scenes/local_lobby/scripts/local_lobby.gd",
+        "sha256":  "A521880399657AD792D8B5467EBC0BEC89A67316E20ED8513F0416D7C3262C77",
+        "patchSha256":  "E34A05DD5BE6AAC40BDFD84D6494064F0F6736C8148CE9C6E1319BD1DBBB7273"
+    },
+    {
+        "path":  "patch/scenes/local_lobby/scripts/local_lobby_player_controls.gd",
+        "sha256":  "DCD8B14E04622721404F53C273D80EB379823D4C53AD6E8E85D2FD5C87521A38",
+        "patchSha256":  "0620CD21B2E33C340AF73C04C8974A0A649B492EFE813C5CF9B25E5D08F20502"
+    },
+    {
+        "path":  "patch/scenes/local_lobby/scripts/local_lobby_player_name_entry.gd",
+        "sha256":  "0F262F0C99CD75D22702DA42989DA3AC2192B128718F9C23E1D76C2694C92750",
+        "patchSha256":  "FABB190C72B0D28DE15B0AE68ADA416028917B9B42A17A181252235D6EE0C3FF"
+    },
+    {
+        "path":  "patch/scripts/components/character customization/customization_assigner.gd",
+        "sha256":  "A5A257AE9C967FA8E1402BD3F8549FCD6597120CC386B530F8BA7181681BE365",
+        "patchSha256":  "7BFC54A72B3BC6E21F07EA95A72BF0F10D5F1272B74F4CB55DACFF5FB67875A2"
+    },
+    {
+        "path":  "patch/scripts/components/character customization/customization_selection.gd",
+        "sha256":  "7565D14D549A72F7B9024261C23CB439CE9743FD6E7951C8C6BB05281A810BCA",
+        "patchSha256":  "A429F73500593F8AF2E00EC26AEFD88612E2B1E87429F24D28BA752D02E51C73"
+    },
+    {
+        "path":  "patch/scripts/scenes/game/game.gd",
+        "sha256":  "AF11D34FC2FBD24AB70057F6F604832AA6E0F612ED491EDE90BA9A78054797AA",
+        "patchSha256":  "3085D28F8F91B234F579F0D92A3788B2191DFBA12A88EDA4CFAF5E553DC8C992"
+    },
+    {
+        "path":  "patch/scripts/scenes/game/states/minigame_cutscene_transition_state.gd",
+        "sha256":  "2FF7544C4DB49D4FD1926875BDF6C5B327FB22235C2614967C8F3BCA6F1E12BB",
+        "patchSha256":  "2DB415A1590888BE6E31BDD0D6DC810D59E61DDF34E539A0183DDB2DB0CB68FB"
+    },
+    {
+        "path":  "patch/scripts/scenes/game/states/minigame_playing_state.gd",
+        "sha256":  "22C02037C8B7BDDD1C293DF2B12EA4E7C5D0946C9AED8B14DBF7EC8E436BAE41",
+        "patchSha256":  "8990B230060CEF32E6B0593B9524F2269C35E7B68829B0F74329FD406933AC2B"
+    }
+]

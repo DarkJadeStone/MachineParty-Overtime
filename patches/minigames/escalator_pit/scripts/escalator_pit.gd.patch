@@ -1,7 +1,7 @@
 diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escalator_pit/scripts/escalator_pit.gd
 --- a/minigames/escalator_pit/scripts/escalator_pit.gd
 +++ b/minigames/escalator_pit/scripts/escalator_pit.gd
-@@ -42,6 +42,1255 @@ var camera_progress: float = PI + (PI * 0.5)
+@@ -42,6 +42,1260 @@ var camera_progress: float = PI + (PI * 0.5)
  
  var collective_speed: float = 0.0
  
@@ -101,6 +101,7 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
 +# 而 `StairHandler._ready()` 会把 `paths_parent.get_children()` 抄进自己的数组。
 +# 写在根的 `_ready()` 里就晚了 —— 那时它已经只认得原版那 4 条履带。
 +func _enter_tree() -> void :
++	super._enter_tree()
 +	_mp8_parse_gameplay_args()
 +	_mp8_build_wide_venue()
 +
@@ -687,6 +688,10 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
 +var _mp8_belt_elapsed: float = 0.0      # 本局 Play 开始后的秒数
 +var _mp8_belt_running: bool = false     # 倒计时结束才开始加速
 +var _mp8_belt_log_t: float = 0.0
++const MP8_BELT_RPC_EPS: float = 0.01
++const MP8_BELT_RPC_INTERVAL: float = 0.05
++var _mp8_last_sent_belt: float = -1.0
++var _mp8_belt_rpc_accum: float = 0.0
 +var _mp8_info_on: bool = false          # mp8escinfo：屏幕上显示扶梯速度，调参用
 +var _mp8_info_label: Label = null
 +
@@ -1257,7 +1262,7 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
  func _ready() -> void :
  	super._ready()
  
-@@ -52,10 +1301,22 @@ func _ready() -> void :
+@@ -52,10 +1306,22 @@ func _ready() -> void :
  		kill_area.area_entered.connect(_on_kill_area_entered)
  		finish_area.area_entered.connect(_on_finish_area_entered)
  
@@ -1280,7 +1285,7 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
  	if GameManager.local_game:
  		await get_tree().create_timer(1.0).timeout
  		minigame_ready.emit(1)
-@@ -63,6 +1324,11 @@ func _ready() -> void :
+@@ -63,6 +1329,13 @@ func _ready() -> void :
  func initialize(_round_number: int, _total_rounds: int, _scores: Dictionary = {}):
  	super.initialize(_round_number, _total_rounds, _scores)
  
@@ -1288,11 +1293,13 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
 +	_mp8_dead_order.clear()
 +	_mp8_belt_running = false
 +	_mp8_belt_elapsed = 0.0
++	_mp8_last_sent_belt = -1.0
++	_mp8_belt_rpc_accum = 0.0
 +
  	spawn_players()
  
  	state_machine.transition_to_rpc.rpc(&"Round", {"round": _round_number, "total": _total_rounds})
-@@ -78,18 +1344,24 @@ func _process(delta: float) -> void :
+@@ -78,18 +1351,36 @@ func _process(delta: float) -> void :
  	if not multiplayer.is_server():
  		return
  
@@ -1318,13 +1325,26 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
 +		stair_handler.speed, belt * 0.1, 8.0 * delta
  	)
  
- 	for p in player_characters.values():
+-	for p in player_characters.values():
 -		p.set_escalator_speed_rpc.rpc(highest_speed)
-+		p.set_escalator_speed_rpc.rpc(belt)
++	if player_characters.is_empty():
++		return
++
++	_mp8_belt_rpc_accum += delta
++	var first_sync: bool = _mp8_last_sent_belt < 0.0
++	var zero_edge: bool = (belt == 0.0) != (_mp8_last_sent_belt == 0.0)
++	var cap_edge: bool = _mp8_survival and belt >= _mp8_belt_cap and _mp8_last_sent_belt < _mp8_belt_cap
++	var moved: bool = absf(belt - _mp8_last_sent_belt) >= MP8_BELT_RPC_EPS
++	if first_sync or zero_edge or cap_edge or (moved and _mp8_belt_rpc_accum >= MP8_BELT_RPC_INTERVAL):
++		_mp8_last_sent_belt = belt
++		_mp8_belt_rpc_accum = 0.0
++		for p in player_characters.values():
++			if is_instance_valid(p):
++				p.set_escalator_speed_rpc.rpc(belt)
  
  func _physics_process(_delta: float) -> void :
  
-@@ -133,6 +1405,14 @@ func spawn_players():
+@@ -133,6 +1424,14 @@ func spawn_players():
  
  		player_scores[player_presence.network_id] = 0
  
@@ -1339,7 +1359,7 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
  		counter += 1
  
  func check_game_end():
-@@ -144,9 +1424,7 @@ func check_game_end():
+@@ -144,17 +1443,57 @@ func check_game_end():
  		ap.show_win_indicator_rpc.rpc()
  
  
@@ -1350,10 +1370,14 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
  
  	player_scores_finalized.emit(player_scores)
  
-@@ -156,6 +1434,48 @@ func check_game_end():
- 	state_machine.transition_to_rpc.rpc(&"Finish")
- 	set_effects_visibility_rpc.rpc(false)
+ 	await get_tree().create_timer(2.0).timeout
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	mp8_set_sfx_linear_volume(0.0)
  
+ 	state_machine.transition_to_rpc.rpc(&"Finish")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
++
 +# [MP8] 存活顺序 → 名次分。从差到好铺一张表，分数 = 步长 × 下标。
 +func _mp8_score_by_survival() -> void :
 +
@@ -1395,11 +1419,10 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
 +		lines.append("第%d名 %s = %d 分" % [order.size() - i, nm, MP8_ESC_RANK_STEP * i])
 +	print("[MP8] 逆向行进：存活名次分（步长 %d）—— %s" % [MP8_ESC_RANK_STEP, "; ".join(lines)])
 +
-+
+ 
  func fade_in_ambience():
  
- 	for speaker_controller in ambience_speaker_controllers:
-@@ -177,6 +1497,17 @@ func player_disconnected(_network_id: int):
+@@ -177,6 +1516,17 @@ func player_disconnected(_network_id: int):
  		player_instance.queue_free()
  
  	if multiplayer.is_server():
@@ -1417,7 +1440,7 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
  		check_game_end()
  
  
-@@ -195,17 +1526,33 @@ func _on_countdown_expired():
+@@ -195,17 +1545,33 @@ func _on_countdown_expired():
  		player.set_active_rpc.rpc(true)
  	state_machine.transition_to_rpc.rpc(&"Play")
  
@@ -1455,7 +1478,7 @@ diff --git a/minigames/escalator_pit/scripts/escalator_pit.gd b/minigames/escala
  
  		body.owner.finish_rpc.rpc()
  
-@@ -223,7 +1570,14 @@ func _on_kill_area_entered(body):
+@@ -223,7 +1589,14 @@ func _on_kill_area_entered(body):
  		active_players.erase(body.owner)
  		body.owner.kill_rpc.rpc()
  

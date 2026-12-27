@@ -133,7 +133,15 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  var spectate_duck_players: Array[DuckHuntDuckPlayer]
  var spectator_index: int = 0
  var spectate_player: DuckHuntDuckPlayer
-@@ -63,6 +186,181 @@ var player_scores: Dictionary[int, int]
+@@ -57,12 +180,189 @@ var is_hunter: bool = false
+ var players_shot: Array[int]
+ var current_round = 0
+ var resetting: bool = false
++var _mp8_spawning: bool = false
++var _mp8_game_ended: bool = false
+ 
+ var players_finished: Array[int]
+ var player_scores: Dictionary[int, int]
  var player_count: int
  var hunter_name: String = ""
  
@@ -315,7 +323,7 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  var last_spectate_camera_transform: Transform3D
  
  var local_duck_players: Dictionary[int, DuckHuntDuckPlayer]
-@@ -113,7 +411,7 @@ func process_local(_delta: float):
+@@ -113,7 +413,7 @@ func process_local(_delta: float):
  
  	var duck_player_positions: Array[Vector3]
  	for duck_player in local_duck_players.values():
@@ -324,16 +332,45 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  			duck_player_positions.append(duck_player.global_position)
  
  	if duck_player_positions.is_empty():
-@@ -202,6 +500,8 @@ func all_players_loaded():
+@@ -200,14 +500,35 @@ func all_players_loaded():
  
+ 
+ 
++# Both the score delay and Reset animations can outlive the next hunter.
++# Remove departed candidates only; never refill the rotation with past hunters.
++func _mp8_can_start_hunt() -> bool:
++	if _mp8_game_ended:
++		return false
++	var roster: Dictionary = PlayerManager.player_presences
++	for i in range(possible_hunters.size() - 1, -1, -1):
++		if not roster.has(possible_hunters[i]):
++			possible_hunters.remove_at(i)
++	if roster.size() > 1 and not possible_hunters.is_empty():
++		return true
++	_mp8_spawning = false
++	force_game_end()
++	return false
++
  func spawn_players():
  
++	_mp8_spawning = true
++	set_meta(&"_mp8_role_ack_open", false)
 +	if GameManager.local_game:
 +		local_handler.clear_views()
  	await get_tree().create_timer(1, false).timeout
++	if not is_inside_tree() or _mp8_game_ended:
++		_mp8_spawning = false
++		return
  
  	players_acknowledged.clear()
-@@ -216,17 +516,47 @@ func spawn_players():
+ 
+-	if PlayerManager.player_presences.size() <= 1:
+-		force_game_end()
++	if not _mp8_can_start_hunt():
+ 		return
+ 
+ 	local_duck_players.clear()
+@@ -216,17 +537,47 @@ func spawn_players():
  		local_game_players_order[player_presence] = null
  
  
@@ -384,7 +421,7 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  
  	var spawn_positions = duck_player_spawn_positions.get_children()
  	spawn_positions.shuffle()
-@@ -235,7 +565,7 @@ func spawn_players():
+@@ -235,7 +586,7 @@ func spawn_players():
  	var counter: int = 0
  	for network_id in PlayerManager.player_presences.keys():
  
@@ -393,7 +430,7 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  			continue
  
  		player_presence = PlayerManager.player_presences[network_id]
-@@ -255,25 +585,19 @@ func spawn_players():
+@@ -255,24 +606,18 @@ func spawn_players():
  		local_game_players_order[player_presence.network_id] = player_character
  
  		if GameManager.local_game:
@@ -406,11 +443,11 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  
  	duck_player_count = duck_players.size()
 -	set_hunter_rpc.rpc(hunter_network_id)
+-
 +	# [MP8] 名次分要用"本小回合开局有几只鸭"。duck_player_count 会被 remove_player_rpc
 +	# 改动（有人掉线时），所以单独留一份开局快照，免得算出来的名次分随掉线飘。
 +	_mp8_round_duck_count = duck_players.size()
 +	set_hunters_rpc.rpc(hunter_network_ids)
- 
  
 -	player_presence = PlayerManager.player_presences[hunter_network_id]
 -	var hunter_player_character = hunter_player_scene.instantiate()
@@ -421,11 +458,10 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
 -		hunter_player_spawn_position.global_position, 
 -		duck_player_count
 -	)
--
+ 
  	var hunter_initialization_delay = 8.0
  	if current_round > 0:
- 		hunter_initialization_delay = 5.0
-@@ -281,16 +605,78 @@ func spawn_players():
+@@ -281,23 +626,92 @@ func spawn_players():
  	if GameManager.local_game:
  		hunter_initialization_delay -= 2.0
  
@@ -447,12 +483,12 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
 +			hunter_index,
 +			hunter_network_ids.size()
 +		)
-+
-+		hunter_player_character.initialize_hunter_rpc.rpc(hunter_initialization_delay)
  
 -	local_game_players_order[player_presence.network_id] = hunter_player_character
 -	hunter_player = hunter_player_character
 -	players.append(hunter_player_character)
++		hunter_player_character.initialize_hunter_rpc.rpc(hunter_initialization_delay)
++
 +		local_game_players_order[player_presence.network_id] = hunter_player_character
 +		hunter_players.append(hunter_player_character)
 +		players.append(hunter_player_character)
@@ -468,6 +504,8 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  		duck_player_added_rpc.rpc(network_id)
  
 -	local_handler.setup(local_multiplayer_camera_viewport, hunter_player.local_viewport)
++	_mp8_spawning = false
++
 +	if GameManager.local_game and not hunter_players.is_empty():
 +		_mp8_local_setup_views()
 +		# Release the role gate only after every actor and its viewport exists.
@@ -508,9 +546,27 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
 +		acknowledge_role_rpc(id)
  
  func force_game_end():
++	if _mp8_game_ended:
++		return
++	_mp8_game_ended = true
++	resetting = true
++	set_meta(&"_mp8_role_ack_open", false)
  
-@@ -317,9 +703,15 @@ func check_game_end():
- 	if resetting:
+ 	player_scores_finalized.emit(player_scores)
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	mp8_set_sfx_linear_volume(0.0)
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ func set_local_lights():
+ 	light_parent_local.visible = true
+@@ -314,22 +728,36 @@ func fade_camera(set_to_backup: bool = false):
+ 
+ func check_game_end():
+ 
+-	if resetting:
++	if resetting or _mp8_spawning or _mp8_game_ended:
  		return
  
 -	if not duck_players.is_empty() and hunter_player:
@@ -525,8 +581,28 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
 +
  	if not possible_hunters.is_empty():
  		resetting = true
++		set_meta(&"_mp8_role_ack_open", false)
  		await get_tree().create_timer(3.0).timeout
-@@ -337,12 +729,23 @@ func check_game_end():
++		if not is_inside_tree() or not _mp8_can_start_hunt():
++			return
+ 		state_machine.transition_to_rpc.rpc(&"Reset")
+ 	else:
++		resetting = true
++		_mp8_game_ended = true
++		set_meta(&"_mp8_role_ack_open", false)
+ 		player_scores_finalized.emit(player_scores)
+ 		await get_tree().create_timer(3.0).timeout
+-		set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++		if not is_inside_tree():
++			return
++		mp8_set_sfx_linear_volume(0.0)
+ 		state_machine.transition_to_rpc.rpc(&"Finished")
+-		set_effects_visibility_rpc.rpc(false)
++		mp8_set_effects_visibility(false)
+ 
+ 
+ 
+@@ -337,12 +765,23 @@ func check_game_end():
  func set_hunter_name_rpc(_hunter_name: String):
  	hunter_name = _hunter_name
  
@@ -554,13 +630,24 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  
  @rpc("authority", "call_local", "reliable")
  func duck_player_added_rpc(_network_id):
-@@ -368,18 +771,83 @@ func set_hunter_rpc(_network_id):
+@@ -361,6 +800,8 @@ func duck_player_added_rpc(_network_id):
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func set_hunter_rpc(_network_id):
++	if multiplayer.is_server():
++		set_meta(&"_mp8_role_ack_open", true)
+ 
+ 	is_hunter = multiplayer.get_unique_id() == _network_id
+ 	if is_hunter:
+@@ -368,19 +809,110 @@ func set_hunter_rpc(_network_id):
  
  	acknowledge_role_rpc.rpc(multiplayer.get_unique_id())
  
 +# [MP8] 双猎人版：收一串 id，判断自己在不在里面
 +@rpc("any_peer", "call_local", "reliable")
 +func set_hunters_rpc(_network_ids: Array):
++	if multiplayer.is_server():
++		set_meta(&"_mp8_role_ack_open", true)
 +
 +	if GameManager.local_game:
 +		is_hunter = false
@@ -622,24 +709,64 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  	if not multiplayer.is_server():
  		return
  
-+	if GameManager.local_game and (not PlayerManager.player_presences.has(_network_id) or players_acknowledged.has(_network_id)):
+-	players_acknowledged.append(_network_id)
++	var sender: int = multiplayer.get_remote_sender_id()
++	if not GameManager.local_game and sender != 0 and sender != _network_id:
 +		return
- 	players_acknowledged.append(_network_id)
  
- 	if players_acknowledged.size() == PlayerManager.player_presences.keys().size():
+-	if players_acknowledged.size() == PlayerManager.player_presences.keys().size():
 -		if first_round:
-+		# [MP8] mp8rolereveal：测试开关。角色揭示界面原本只在第二个小回合起才出现
-+		# （第一个小回合走的是 "ROUND x/y" 那屏），而 8 个 AFK 实例根本打不完一个小回合，
-+		# 于是那屏永远等不到。这个开关让第一个小回合就走角色揭示，好截图看文案。
-+		if first_round and not Array(OS.get_cmdline_args()).has("mp8rolereveal"):
- 			first_round = false
- 			state_machine.transition_to_rpc.rpc(&"Round", {"round": round_number, "total": total_rounds})
- 		else:
-+			first_round = false
- 			state_machine.transition_to_rpc.rpc(&"RoleReveal")
+-			first_round = false
+-			state_machine.transition_to_rpc.rpc(&"Round", {"round": round_number, "total": total_rounds})
+-		else:
+-			state_machine.transition_to_rpc.rpc(&"RoleReveal")
++	if not bool(get_meta(&"_mp8_role_ack_open", false)) or not PlayerManager.player_presences.has(_network_id):
++		return
++	if not players_acknowledged.has(_network_id):
++		players_acknowledged.append(_network_id)
++	_mp8_try_release_role_ack()
++
++# The server can also re-evaluate after a departure inside a call_local RPC.
++# No synthetic player report or sender identity is involved in that path.
++func _mp8_try_release_role_ack() -> void:
++	if not multiplayer.is_server() or not bool(get_meta(&"_mp8_role_ack_open", false)):
++		return
++	var participants: Dictionary = PlayerManager.player_presences
++	var valid_ack: Array[int] = []
++	for id in players_acknowledged:
++		if participants.has(id) and not valid_ack.has(id):
++			valid_ack.append(id)
++	players_acknowledged.assign(valid_ack)
++
++	if participants.is_empty():
++		return
++	for id in participants.keys():
++		if not players_acknowledged.has(id):
++			return
++
++	set_meta(&"_mp8_role_ack_open", false)
++	# [MP8] mp8rolereveal：测试开关。角色揭示界面原本只在第二个小回合起才出现
++	# （第一个小回合走的是 "ROUND x/y" 那屏），而 8 个 AFK 实例根本打不完一个小回合，
++	# 于是那屏永远等不到。这个开关让第一个小回合就走角色揭示，好截图看文案。
++	if first_round and not Array(OS.get_cmdline_args()).has("mp8rolereveal"):
++		first_round = false
++		state_machine.transition_to_rpc.rpc(&"Round", {"round": round_number, "total": total_rounds})
++	else:
++		first_round = false
++		state_machine.transition_to_rpc.rpc(&"RoleReveal")
  
  @rpc("any_peer", "call_local", "reliable")
-@@ -429,7 +897,9 @@ func remove_player_rpc(_network_id: int):
+ func remove_spectate_player_rpc(_network_id: int) -> void :
+@@ -420,7 +952,7 @@ func remove_player_rpc(_network_id: int):
+ 
+ 	var player_instance = null
+ 	for p in players:
+-		if p.player_presence.network_id == _network_id:
++		if is_instance_valid(p) and p.player_presence != null and p.player_presence.network_id == _network_id:
+ 			player_instance = p
+ 			break
+ 
+@@ -429,7 +961,9 @@ func remove_player_rpc(_network_id: int):
  			remove_spectate_player_rpc.rpc(_network_id)
  			duck_players.erase(_network_id)
  		if player_instance is DuckHuntHunterPlayer:
@@ -650,10 +777,33 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  			duck_player_count -= 1
  
  		player_instance.queue_free()
-@@ -450,6 +920,16 @@ func player_disconnected(_network_id: int):
+@@ -437,6 +971,20 @@ func remove_player_rpc(_network_id: int):
+ 
+ 	possible_hunters.erase(_network_id)
+ 	players_acknowledged.erase(_network_id)
++	if multiplayer.is_server():
++		_mp8_recheck_role_ack_gate()
++
++func _mp8_recheck_role_ack_gate() -> void:
++	if not multiplayer.is_server():
++		return
++	if not bool(get_meta(&"_mp8_role_ack_open", false)):
++		return
++	if resetting or _mp8_spawning or _mp8_game_ended:
++		return
++	if duck_players.is_empty() or hunter_players.is_empty():
++		set_meta(&"_mp8_role_ack_open", false)
++		return
++	_mp8_try_release_role_ack()
+ 
+ 
+ 
+@@ -450,6 +998,18 @@ func player_disconnected(_network_id: int):
  
  	if multiplayer.is_server():
  		await get_tree().create_timer(1.0).timeout
++		if not is_inside_tree():
++			return
 +
 +		# [MP8] T44 守卫：本局还没正式开始（有人卡在加载里，闸门未放行）。
 +		# 猎鸭的判据是 `if not duck_players.is_empty() and not hunter_players.is_empty(): return`
@@ -667,7 +817,7 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  		check_game_end()
  
  func _on_duck_player_spectate(_network_id):
-@@ -498,13 +978,20 @@ func _on_player_finished(_network_id: int):
+@@ -498,13 +1058,20 @@ func _on_player_finished(_network_id: int):
  			local_duck_players.erase(_network_id)
  
  	if duck_players.has(_network_id):
@@ -692,7 +842,7 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  
  	check_game_end()
  
-@@ -517,15 +1004,76 @@ func _on_player_died(_network_id: int):
+@@ -517,15 +1084,76 @@ func _on_player_died(_network_id: int):
  	if duck_players.has(_network_id):
  		duck_players.erase(_network_id)
  		remove_spectate_player_rpc.rpc(_network_id)
@@ -772,7 +922,7 @@ diff --git a/minigames/duck_hunt/scripts/duck_hunt.gd b/minigames/duck_hunt/scri
  func _on_countdown_expired():
  	super._on_countdown_expired()
  
-@@ -534,3 +1082,131 @@ func _on_countdown_expired():
+@@ -534,3 +1162,131 @@ func _on_countdown_expired():
  func _on_unpaused():
  
  	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED

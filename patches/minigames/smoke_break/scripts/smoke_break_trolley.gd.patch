@@ -1,7 +1,7 @@
 diff --git a/minigames/smoke_break/scripts/smoke_break_trolley.gd b/minigames/smoke_break/scripts/smoke_break_trolley.gd
 --- a/minigames/smoke_break/scripts/smoke_break_trolley.gd
 +++ b/minigames/smoke_break/scripts/smoke_break_trolley.gd
-@@ -22,6 +22,68 @@ class_name SmokeBreak_Trolley extends Node
+@@ -22,18 +22,88 @@ class_name SmokeBreak_Trolley extends Node
  
  var smoke_particle_active_index = -1
  
@@ -70,7 +70,27 @@ diff --git a/minigames/smoke_break/scripts/smoke_break_trolley.gd b/minigames/sm
  @rpc("any_peer", "call_local", "reliable")
  func eliminate_players_routine_rpc(player_seats_to_eliminate):
  
-@@ -45,6 +107,14 @@ func setup_trolley():
+ 	for player: SmokeBreakPlayer in manager.players_node_parent.get_children():
++		if not is_instance_valid(player) or player.is_queued_for_deletion():
++			continue
+ 		if !player.is_cigarette_finished:
+ 			player.anim_handler.start_exhaling_cigarette()
+ 			player.anim_handler.pan_trolley_animation_fov()
+ 	await (setup_trolley())
++	if not is_inside_tree():
++		return
+ 	for seat in player_seats_to_eliminate:
+ 		shoot_player(seat)
+ 		await get_tree().create_timer(0.8).timeout
++		if not is_inside_tree():
++			return
+ 	await get_tree().create_timer(3, false).timeout
++	if not is_inside_tree():
++		return
+ 	state_machine.transition_to(&"Finish")
+ 
+ func setup_trolley():
+@@ -45,29 +115,54 @@ func setup_trolley():
  func shoot_player(seat: int):
  
  	smoke_particle_active_index += 1
@@ -85,7 +105,10 @@ diff --git a/minigames/smoke_break/scripts/smoke_break_trolley.gd b/minigames/sm
  	var tweener = get_tree().create_tween().set_ease(Tween.EASE_IN_OUT).set_trans(Tween.TRANS_ELASTIC)
  	var rot_destination = rot_by_seat_index_array[seat]
  	var rot_duration = 0.3
-@@ -53,7 +123,11 @@ func shoot_player(seat: int):
+ 	tweener.tween_property(revolver_yaw_parent, "rotation_degrees", rot_destination, rot_duration)
+ 	await get_tree().create_timer(rot_duration + 0.2, false).timeout
++	if not is_inside_tree():
++		return
  	anim_revolver_firing.play("fire")
  	fire_audio_player.stop()
  	fire_audio_player.play(0.0)
@@ -98,7 +121,21 @@ diff --git a/minigames/smoke_break/scripts/smoke_break_trolley.gd b/minigames/sm
  	shaker_trolley.force_stop_shake()
  	shaker_trolley.play_shake()
  
-@@ -68,6 +142,15 @@ func shoot_player(seat: int):
+-	var player_to_shoot: SmokeBreakPlayer
+-	var counter = 0
++	var player_to_shoot: SmokeBreakPlayer = null
+ 	for player: SmokeBreakPlayer in player_parent.get_children():
+-		if counter == seat:
++		if not is_instance_valid(player) or player.is_queued_for_deletion():
++			continue
++		if player.active_player_seat_index == seat:
+ 			player_to_shoot = player
+ 			break
+-		else:
+-			counter += 1
++
++	if not is_instance_valid(player_to_shoot):
++		return
  
  	player_to_shoot.anim_handler.get_eliminated()
  	player_to_shoot.anim_handler.show_blood_on_player()
@@ -114,5 +151,5 @@ diff --git a/minigames/smoke_break/scripts/smoke_break_trolley.gd b/minigames/sm
 +
 +	# [MP8] 原版是硬编码 `if seat in [1, 2]` —— 那是"朝着风扇坐"的两个座位。
 +	# 新座位按它继承到的死亡动画归类，表在 _mp8_fan_seats 里（≤4 人时就是 [1,2]，逐值一致）。
-+	if si in _mp8_fan_seats:
++	if si in _mp8_fan_seats and is_instance_valid(blood_decal_fan):
  		blood_decal_fan.visible = true

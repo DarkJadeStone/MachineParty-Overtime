@@ -1,7 +1,16 @@
 diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/minigames/knife_at_the_office/scripts/knife_at_the_office.gd
 --- a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd
 +++ b/minigames/knife_at_the_office/scripts/knife_at_the_office.gd
-@@ -48,9 +48,150 @@ var player_count: int = 0
+@@ -37,6 +37,8 @@ var active_players: Dictionary[int, KnifeAtTheOfficePlayer]
+ 
+ var hunting_phase: bool = false
+ var searching_disabled: bool = false
++var finished: bool = false
++var _mp8_end_game_ran: bool = false
+ 
+ var searchables: Array[KnifeAtTheOfficeSearchable]
+ var containers_searched: int = 0
+@@ -48,9 +50,150 @@ var player_count: int = 0
  var player_scores: Dictionary[int, int]
  var dead_players: Array[int]
  
@@ -152,7 +161,7 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  	if multiplayer.is_server():
  
  		countdown_state.countdown_started.connect(_on_countdown_started)
-@@ -59,6 +200,27 @@ func _ready() -> void :
+@@ -59,6 +202,27 @@ func _ready() -> void :
  
  		countdown_handler.expired.connect(_on_game_countdown_expired)
  
@@ -180,7 +189,7 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  	if GameManager.local_game:
  
  		await get_tree().create_timer(1.0).timeout
-@@ -71,6 +233,16 @@ func _ready() -> void :
+@@ -71,6 +235,16 @@ func _ready() -> void :
  
  func _process(delta: float) -> void :
  
@@ -197,7 +206,7 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  	if not GameManager.local_game:
  		return
  
-@@ -117,6 +289,16 @@ func spawn_players():
+@@ -117,6 +291,16 @@ func spawn_players():
  	var random_removal: int = round((searchable_base * 0.5) * randf())
  	guaranteed_search_result = searchable_base - random_removal
  
@@ -214,7 +223,7 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  
  	var counter: int = 0
  	for key in PlayerManager.player_presences.keys():
-@@ -127,14 +309,24 @@ func spawn_players():
+@@ -127,14 +311,24 @@ func spawn_players():
  
  		player_character.set_player_presence.rpc(player_presence.network_id)
  		player_character.set_game_reference_from_path.rpc(self.get_path())
@@ -241,7 +250,7 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  		player_character.item_found.connect(_on_item_found)
  		player_character.infected.connect(_on_player_infected)
  		player_character.dead.connect(_on_player_died)
-@@ -145,15 +337,859 @@ func spawn_players():
+@@ -145,15 +339,859 @@ func spawn_players():
  
  	if GameManager.local_game:
  		local_handler.set_players(players.values())
@@ -1102,9 +1111,62 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  func all_players_loaded():
  	super.all_players_loaded()
  
-@@ -189,10 +1225,19 @@ func end_game():
+@@ -164,51 +1202,101 @@ func all_players_loaded():
+ 	minigame_ready.emit(multiplayer.get_unique_id())
+ 
+ func check_game_end():
++	if finished:
++		return
+ 
+ 	if active_players.size() <= 1:
++		finished = true
+ 		await get_tree().create_timer(1.0).timeout
++		if not is_inside_tree():
++			return
+ 		AudioServer.set_bus_volume_linear(AudioServer.get_bus_index("MINIGAME_SFX"), 0.0)
+ 		MusicManager.start_playing_music_host(true, 3, false, 3)
+-		end_game()
++		_mp8_finish_game()
+ 		return
+ 
+-	if infected_players.size() < active_players.size():
++	var remaining_humans: int = 0
++	for pid in active_players.keys():
++		if not infected_players.has(pid):
++			remaining_humans += 1
++	if remaining_humans > 0:
+ 		return
+ 
++	finished = true
+ 	await get_tree().create_timer(3.0).timeout
++	if not is_inside_tree():
++		return
+ 
+ 	countdown_handler.anim_fade.play("fade out")
+ 	MusicManager.start_playing_music_host(true, 3, false, 3)
+ 
+-	end_game()
++	_mp8_finish_game()
+ 
+ func end_game():
++	if finished:
++		return
++	finished = true
++	_mp8_finish_game()
++
++func _mp8_finish_game():
++	if _mp8_end_game_ran:
++		return
++	_mp8_end_game_ran = true
+ 
+ 	for p in players.values():
+-		p.set_active_rpc.rpc(false)
++		if is_instance_valid(p):
++			p.set_active_rpc.rpc(false)
  
  	await get_tree().create_timer(1.0).timeout
++	if not is_inside_tree():
++		return
  
 +	# [MP8] ② 得分（用户 2026-08-17 定）：**只动"幸存人类"这一项，1 分 → 2 分。**
 +	# 另外两个得分点原版就是 1 分，一个字不改：
@@ -1112,10 +1174,13 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
 +	# ≤4 人仍是原版的 +1（`mp8_survivor_bonus` 只在 5 人以上变 2）。
 +	var mp8_survivors: int = 0
  	for p in players.values():
++		if not is_instance_valid(p) or p.player_presence == null:
++			continue
  		if infected_players.has(p.player_presence.network_id):
  			continue
 -		player_scores[p.player_presence.network_id] += 1
-+		player_scores[p.player_presence.network_id] += mp8_survivor_bonus
++		if player_scores.has(p.player_presence.network_id):
++			player_scores[p.player_presence.network_id] += mp8_survivor_bonus
 +		mp8_survivors += 1
 +
 +	_mp8_log_scores(mp8_survivors)
@@ -1123,7 +1188,17 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  	player_scores_finalized.emit(player_scores)
  
  	await get_tree().create_timer(1.0).timeout
-@@ -206,9 +1251,21 @@ func start_2nd_phase_music():
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	if not is_inside_tree():
++		return
++	mp8_set_sfx_linear_volume(0.0)
+ 
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ func start_2nd_phase_music():
+ 	MusicManager.stop_playing_music(3)
  	MusicManager.play_kato_2nd_phase_music()
  	speaker_syringe_found.play()
  
@@ -1145,10 +1220,13 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  
  
  func player_disconnected(_network_id: int):
-@@ -220,6 +1277,15 @@ func player_disconnected(_network_id: int):
+@@ -219,6 +1307,17 @@ func player_disconnected(_network_id: int):
+ 
  	remove_player_rpc.rpc(_network_id)
  	await get_tree().create_timer(1.0).timeout
- 
++	if not is_inside_tree():
++		return
++
 +	# [MP8] T44 守卫：本局还没正式开始（有人卡在加载里，闸门未放行）。
 +	# 此时 `spawn_players()` 还没跑过（它由 `initialize()` 触发），场上一个人都没有，
 +	# 下面那句会把一局**尚未开始**的游戏当成打完了收尾。
@@ -1157,15 +1235,15 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
 +	if not is_all_player_loaded:
 +		print("[MP8] 内部暗手：%d 掉线时本局还没开始，跳过收尾检查" % _network_id)
 +		return
-+
+ 
  	check_game_end()
  
- 
-@@ -230,7 +1296,15 @@ func remove_player_rpc(_network_id: int):
+@@ -230,13 +1329,25 @@ func remove_player_rpc(_network_id: int):
  	var player_instance = players.get(_network_id, null)
  	if player_instance:
  
 -		player_instance.cleanup_rpc.rpc()
+-		player_instance.queue_free()
 +		# ═══════ [MP8] 2026-08-19 修：cleanup 只由服务器发一次 ═══════
 +		#
 +		# `remove_player_rpc` 本身是 call_local 广播 → 8 个端都跑到这里。
@@ -1175,10 +1253,20 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
 +		# 下面那句本地 `queue_free()` 才是各端真正清理自己那份副本的地方。
 +		if multiplayer.is_server():
 +			player_instance.cleanup_rpc.rpc()
- 		player_instance.queue_free()
++		if is_instance_valid(player_instance):
++			player_instance.queue_free()
  
  		player_scores.erase(_network_id)
-@@ -258,36 +1332,190 @@ func enable_player_fow_rpc():
+ 		players.erase(_network_id)
+ 		active_players.erase(_network_id)
+ 
++	infected_players.erase(_network_id)
++	mp8_syringe_holders.erase(_network_id)
++
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func start_projector_hide_hunt_loop_rpc():
+@@ -258,36 +1369,191 @@ func enable_player_fow_rpc():
  		p.set_fow_rpc.rpc(true)
  
  @rpc("any_peer", "call_local", "reliable")
@@ -1340,7 +1428,8 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
 +		#
 +		# 「找到针筒 +1」按**人**给（一个人拿两支也只算一次），
 +		# 所以它留在 mp8_first_time 里是对的 —— 与 mp8_syringes_found 的语义不同。
-+		player_scores[_network_id] += 1
++		if player_scores.has(_network_id):
++			player_scores[_network_id] += 1
 +
 +		# [MP8] 2026-08-19：`mp8_syringes_found += 1` 已移到 `request_item_find_rpc`。
 +		# 理由见本函数顶部注释与那边的大段说明。**不要挪回来。**
@@ -1379,7 +1468,7 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  		start_projector_hide_hunt_loop_rpc.rpc()
  	projector_started = true
  	await get_tree().create_timer(1.5).timeout
-@@ -295,12 +1523,17 @@ func _on_item_found(_network_id):
+@@ -295,27 +1561,37 @@ func _on_item_found(_network_id):
  	if not hunting_phase:
  		hunting_phase = true
  
@@ -1399,3 +1488,41 @@ diff --git a/minigames/knife_at_the_office/scripts/knife_at_the_office.gd b/mini
  		enable_player_fow_rpc.rpc()
  
  func _on_player_infected(_network_id: int, _by_network_id: int):
++	if finished:
++		return
+ 
+ 	if not infected_players.has(_network_id):
+ 		infected_players.append(_network_id)
+-		if GameManager.local_game:
++		if GameManager.local_game and players.has(_network_id):
+ 			local_handler.player_infected(players[_network_id])
+ 
+ 	if multiplayer.is_server():
+ 
+-		player_scores[_by_network_id] += 1
+-		countdown_handler.update_alive_indicator_rpc.rpc(active_players.size() - infected_players.size())
++		if player_scores.has(_by_network_id):
++			player_scores[_by_network_id] += 1
++		countdown_handler.update_alive_indicator_rpc.rpc(maxi(active_players.size() - infected_players.size(), 0))
+ 
+ 		await get_tree().create_timer(1.0).timeout
++		if not is_inside_tree():
++			return
+ 
+ 		check_game_end()
+ 
+@@ -323,10 +1599,14 @@ func _on_player_died(_network_id: int, _by_network_id):
+ 	killed_players.append(_network_id)
+ 
+ 	await get_tree().create_timer(3.0).timeout
++	if not is_inside_tree():
++		return
+ 
+ 	check_game_end()
+ 
+ func _on_game_countdown_expired():
++	if finished:
++		return
+ 	MusicManager.start_playing_music_host(true, 3, false, 3)
+ 	end_game()
+ 

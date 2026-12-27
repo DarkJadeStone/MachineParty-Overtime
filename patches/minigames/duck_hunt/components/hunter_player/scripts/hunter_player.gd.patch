@@ -494,7 +494,28 @@ diff --git a/minigames/duck_hunt/components/hunter_player/scripts/hunter_player.
  	await get_tree().create_timer(initial_delay, false).timeout
  	anim_sensitivity_prompt.play("show")
  	await get_tree().create_timer(4, false).timeout
-@@ -530,10 +926,13 @@ func cleanup_rpc():
+@@ -510,8 +906,20 @@ func play_shoot_sound_rpc():
+ 	var smoke_particle: GPUParticles3D = smoke_particle_instance.instantiate()
+ 	add_child(smoke_particle)
+ 	smoke_particle.global_position = smoke_particle_spawn_pos.global_position
++	_mp8_bind_smoke_cleanup(smoke_particle)
+ 	smoke_particle.emitting = true
+ 
++func _mp8_bind_smoke_cleanup(smoke_particle: GPUParticles3D) -> void:
++	if smoke_particle == null:
++		return
++	smoke_particle.finished.connect(smoke_particle.queue_free, CONNECT_ONE_SHOT)
++	var cleanup_timer := Timer.new()
++	cleanup_timer.one_shot = true
++	cleanup_timer.wait_time = maxf(smoke_particle.lifetime / maxf(smoke_particle.speed_scale, 0.01), 0.1) + 0.5
++	cleanup_timer.timeout.connect(smoke_particle.queue_free, CONNECT_ONE_SHOT)
++	smoke_particle.add_child(cleanup_timer)
++	cleanup_timer.start()
++
+ @rpc("any_peer", "call_local", "reliable")
+ func play_reload_sound_rpc():
+ 	speaker_reload.play()
+@@ -530,10 +938,13 @@ func cleanup_rpc():
  func set_active_rpc(_active: bool) -> void :
  	active = _active
  
@@ -511,7 +532,7 @@ diff --git a/minigames/duck_hunt/components/hunter_player/scripts/hunter_player.
  
  @rpc("any_peer", "call_local", "reliable")
  func set_player_presence(network_id: int) -> void :
-@@ -618,9 +1017,17 @@ func set_player_presence(network_id: int) -> void :
+@@ -618,9 +1029,17 @@ func set_player_presence(network_id: int) -> void :
  		set_physics_process(false)
  
  @rpc("any_peer", "call_local", "reliable")
@@ -530,7 +551,7 @@ diff --git a/minigames/duck_hunt/components/hunter_player/scripts/hunter_player.
  
  
  
-@@ -637,9 +1044,33 @@ func _on_input_device_changed(input_device: GameManager.InputDevice):
+@@ -637,9 +1056,33 @@ func _on_input_device_changed(input_device: GameManager.InputDevice):
  
  
  

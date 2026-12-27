@@ -1,7 +1,54 @@
 diff --git a/minigames/junk_platform/components/junk_cube_rigidbody/junk_platform_cube_rigidbody.gd b/minigames/junk_platform/components/junk_cube_rigidbody/junk_platform_cube_rigidbody.gd
 --- a/minigames/junk_platform/components/junk_cube_rigidbody/junk_platform_cube_rigidbody.gd
 +++ b/minigames/junk_platform/components/junk_cube_rigidbody/junk_platform_cube_rigidbody.gd
-@@ -111,8 +111,38 @@ func throw_rpc(_position: Vector3, _direction: Vector3, _strength: float, _throw
+@@ -17,6 +17,10 @@ var thrown_by_id: int = 0
+ var player_thrown: bool = false
+ var throw_pickup_cooldown_counter: float = 0.0
+ 
++const MP8_IMPACT_SOUND_COOLDOWN: float = 0.12
++var _mp8_impact_sound_cd: float = 0.0
++var _mp8_hold_epoch: int = 0
++
+ var stored_velocity: Vector3
+ 
+ func _ready() -> void :
+@@ -30,6 +34,9 @@ func _ready() -> void :
+ 
+ func _physics_process(_delta: float) -> void :
+ 
++	if _mp8_impact_sound_cd > 0.0:
++		_mp8_impact_sound_cd = maxf(_mp8_impact_sound_cd - _delta, 0.0)
++
+ 	if throw_pickup_cooldown_counter > 0.0:
+ 		throw_pickup_cooldown_counter = max(throw_pickup_cooldown_counter - _delta, 0.0)
+ 		if throw_pickup_cooldown_counter <= 0.0:
+@@ -87,6 +94,10 @@ func throw_rpc(_position: Vector3, _direction: Vector3, _strength: float, _throw
+ 		freeze = false
+ 		return
+ 
++	var thrower: Node3D = held_by_player
++	_mp8_hold_epoch += 1
++	var throw_epoch: int = _mp8_hold_epoch
++
+ 	if _thrown_by_id > 0:
+ 		thrown_by_id = _thrown_by_id
+ 
+@@ -106,13 +117,52 @@ func throw_rpc(_position: Vector3, _direction: Vector3, _strength: float, _throw
+ 
+ 	await get_tree().create_timer(0.5).timeout
+ 
+-	remove_collision_exception_with(held_by_player)
+-	held_by_player = null
++	if not is_inside_tree():
++		return
++	if _mp8_hold_epoch != throw_epoch:
++		if is_instance_valid(thrower) and held_by_player != thrower:
++			remove_collision_exception_with(thrower)
++		return
++	if is_instance_valid(thrower):
++		remove_collision_exception_with(thrower)
++	if held_by_player == thrower or not is_instance_valid(held_by_player):
++		held_by_player = null
  
  @rpc("any_peer", "call_local", "reliable")
  func set_held_rpc(held: bool, _held_by: NodePath):
@@ -35,13 +82,25 @@ diff --git a/minigames/junk_platform/components/junk_cube_rigidbody/junk_platfor
 +				String(held_by_player.name), String(claimer.name)
 +			])
 +
++	_mp8_hold_epoch += 1
  	visible = false
 -	held_by_player = get_node(_held_by)
 +	held_by_player = claimer
  	add_collision_exception_with(held_by_player)
  	held_by = held_by_player.grab_position
  	freeze = held
-@@ -124,6 +154,22 @@ func reset_rpc():
+@@ -120,10 +170,33 @@ func set_held_rpc(held: bool, _held_by: NodePath):
+ @rpc("any_peer", "call_local", "reliable")
+ func reset_rpc():
+ 
++	_mp8_hold_epoch += 1
++	_mp8_impact_sound_cd = 0.0
++	if is_instance_valid(held_by_player):
++		remove_collision_exception_with(held_by_player)
++	held_by = null
++	held_by_player = null
++
+ 	visible = false
  	active = false
  	freeze = true
  
@@ -64,3 +123,23 @@ diff --git a/minigames/junk_platform/components/junk_cube_rigidbody/junk_platfor
  	global_position = Vector3.UP * 999
  	global_rotation = Vector3.ZERO
  
+@@ -138,12 +211,17 @@ func set_thrown_rpc(_thrown: bool):
+ 		thrown_by_id = 0
+ 
+ func _on_body_entered(body):
+-	play_impact_sound_rpc.rpc()
++	if linear_velocity.length() >= 5.0 and _mp8_impact_sound_cd <= 0.0:
++		_mp8_impact_sound_cd = MP8_IMPACT_SOUND_COOLDOWN
++		play_impact_sound_rpc.rpc()
+ 
+ 	if not thrown:
+ 		return
+ 
+ 	if body is JunkPlatformPlayer:
+-		body.hit_by_junk_rpc.rpc(global_position, player_thrown, thrown_by_id)
++		if GameManager.local_game or not multiplayer.has_multiplayer_peer():
++			body.hit_by_junk_rpc(global_position, player_thrown, thrown_by_id)
++		else:
++			body.hit_by_junk_rpc.rpc_id(body.get_multiplayer_authority(), global_position, player_thrown, thrown_by_id)
+ 
+ 	set_thrown_rpc.rpc(false)

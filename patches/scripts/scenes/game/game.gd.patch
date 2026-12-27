@@ -1,17 +1,76 @@
 diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
 --- a/scripts/scenes/game/game.gd
 +++ b/scripts/scenes/game/game.gd
-@@ -86,6 +86,9 @@ signal game_session_ended()
+@@ -73,6 +73,16 @@ var games_played_count: int = 0
+ 
+ 
+ var players_game_ready: Array[int]
++# Issued by the host, unlike _mp8_load_serial which only cancels local awaits.
++var _mp8_session_load_id: int = 0
++var _mp8_session_initial_ids: Array[int] = []
++var _mp8_session_intro_started: bool = false
++var _mp8_session_singleplayer_delay_pending: bool = false
++var _mp8_session_deferred_mid_joins: Dictionary = {}
++var _mp8_session_refused_ids: Array[int] = []
++var _mp8_session_visibility: MultiplayerSynchronizer
++var _mp8_session_game_viewers: Array[int] = []
++var _mp8_admission_paths: Array[NodePath] = []
+ var debug_player: int = -1
+ 
+ var trailer_tools_enabled: bool = false
+@@ -86,6 +96,17 @@ signal game_session_ended()
  
  func _ready() -> void :
  
++	if NetworkManager._mp8_game_finish_load():
++		_mp8_return_to_menu.call_deferred("LOC_ROOM_DISBANDED")
++		return
++	if NetworkManager.active_backend == null:
++		_on_host_disconnected.call_deferred()
++		return
++	_mp8_admission_watch_game()
++
 +	# [MP8] 往 ESC 菜单里插「重开本轮」按钮（见文件末尾那一节）
 +	_mp8_vote_button_attach.call_deferred()
 +
  	Globals.all_minigames_finished = false
  	GameManager.game_in_progress = true
  	GameManager.in_game = true
-@@ -174,6 +177,8 @@ func _ready() -> void :
+@@ -129,6 +150,9 @@ func _ready() -> void :
+ 
+ 	if multiplayer.is_server():
+ 
++		_mp8_admission_watch(state_machine)
++		_mp8_admission_watch(intermission_manager)
++		_mp8_admission_watch(debug_player_handler)
+ 		NetworkManager.on_peer_disconnected.connect(_on_peer_disconnected)
+ 		NetworkManager.on_host_disconnected.connect(_on_host_disconnected)
+ 
+@@ -149,15 +173,21 @@ func _ready() -> void :
+ 		players_game_ready.append(1)
+ 		total_score_by_network_id[1] = 0
+ 		game_score_by_network_id[1] = 0
+-		NetworkManager.host_loaded.rpc(Globals.skipping_intro_cutscene)
++		_mp8_session_announce_initial_peers()
+ 
+ 		if Globals.allow_singleplayer and NetworkManager.active_backend.connected_players.size() == 1:
++			_mp8_session_singleplayer_delay_pending = true
+ 			await get_tree().create_timer(1.0).timeout
+-			state_machine.transition_to_rpc.rpc(&"SessionIntro")
++			_mp8_session_singleplayer_delay_pending = false
++			if not is_inside_tree() or NetworkManager.active_backend == null:
++				return
++			_mp8_session_recheck_gate()
+ 
+ 	else:
+ 
+ 		NetworkManager.on_host_disconnected.connect(_on_host_disconnected)
++		NetworkManager.on_peer_disconnected.connect(_mp8_session_forget_peer)
++		NetworkManager.join_refused.connect(_mp8_on_join_refused)
+ 
+ 		for player_info in NetworkManager.active_backend.connected_players.values():
+ 			if player_info["peer_id"] == multiplayer.get_unique_id():
+@@ -174,6 +204,8 @@ func _ready() -> void :
  
  func _process(delta: float) -> void :
  
@@ -20,18 +79,98 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if trailer_tools_enabled:
  		if Input.is_action_just_pressed("__debug_ui_toggle"):
-@@ -204,6 +209,10 @@ func _process(delta: float) -> void :
+@@ -190,11 +222,7 @@ func _process(delta: float) -> void :
+ 		return
+ 
+ 	if is_game_session_ended:
+-		for joining_player_network_id in player_join_queue:
+-			NetworkManager.active_backend.refuse_client_rpc.rpc_id(
+-				joining_player_network_id, joining_player_network_id, NetworkManager.RefuseReason.SessionEnded
+-			)
+-		player_join_queue.clear()
++		return
+ 
+ 	if can_check_for_connect_requests:
+ 		connect_request_check_timer += delta
+@@ -204,11 +232,48 @@ func _process(delta: float) -> void :
  
  func _exit_tree() -> void :
  
++	_mp8_admission_unwatch()
 +	# [MP8] PauseMenu 是 autoload、跨场景常驻 —— 不摘掉的话回主菜单后
 +	# ESC 里会残留一颗指向已销毁 Game 的死按钮。
 +	_mp8_vote_button_detach()
++	if NetworkManager.join_refused.is_connected(_mp8_on_join_refused):
++		NetworkManager.join_refused.disconnect(_mp8_on_join_refused)
 +
  	GameManager.game_finished.emit()
  	PauseMenu.set_can_activate(false)
- 	NetworkManager.cancel(multiplayer.get_unique_id())
-@@ -292,6 +301,31 @@ func generate_session_playlist():
+-	NetworkManager.cancel(multiplayer.get_unique_id())
++	if NetworkManager.active_backend != null:
++		NetworkManager.cancel(multiplayer.get_unique_id())
+ 	PlayerManager.reset()
+ 
++# Original state scripts broadcast playlist and cleanup RPCs on Game. The
++# lobby has no such node. Expose this node once a client reports from Game.
++func _mp8_admission_watch_game() -> void:
++	_mp8_session_visibility = MultiplayerSynchronizer.new()
++	_mp8_session_visibility.name = "Mp8GameVisibility"
++	_mp8_session_visibility.replication_config = SceneReplicationConfig.new()
++	_mp8_session_visibility.visibility_update_mode = MultiplayerSynchronizer.VISIBILITY_PROCESS_NONE
++	if multiplayer.is_server():
++		_mp8_session_visibility.add_visibility_filter(func(id): return _mp8_session_game_viewers.has(id))
++	add_child(_mp8_session_visibility)
++
++# Permanent branches only send to admitted peers. The dynamic Minigame has
++# its own stricter, loaded-only filter.
++func _mp8_admission_watch(branch: Node) -> void:
++	var path := branch.get_path()
++	get_tree().set_multiplayer(Minigame.Mp8RoundMultiplayer.new(multiplayer, players_game_ready, true), path)
++	_mp8_admission_paths.append(path)
++
++func _mp8_admission_unwatch() -> void:
++	for path in _mp8_admission_paths:
++		get_tree().set_multiplayer(null, path)
++	_mp8_admission_paths.clear()
++
++func _mp8_session_forget_peer(peer_id: int) -> void:
++	_mp8_session_game_viewers.erase(peer_id)
++	players_game_ready.erase(peer_id)
++	if is_instance_valid(minigame):
++		minigame._mp8_rpc_targets.erase(peer_id)
++
+ func is_current_game_cutscene() -> bool:
+ 
+ 	if Globals.CutsceneGlitchedPickerMinigameIdentifiers.has(Globals.current_minigame_identifier):
+@@ -221,15 +286,24 @@ func is_current_game_cutscene() -> bool:
+ 
+ func check_connection_requests():
+ 
+-	for joining_player_network_id in player_join_queue:
++	if not _mp8_session_can_admit_mid_join():
++		return
++	if NetworkManager.active_backend == null:
++		return
+ 
++	_mp8_session_drain_deferred_mid_joins()
++
++	for joining_player_network_id in player_join_queue:
++		if not NetworkManager.active_backend.connected_players.has(joining_player_network_id):
++			continue
++		if player_mid_join_queue.has(joining_player_network_id) or players_game_ready.has(joining_player_network_id) or _mp8_session_deferred_mid_joins.has(joining_player_network_id):
++			continue
++		player_mid_join_queue.append(joining_player_network_id)
+ 		NetworkManager.host_loaded.rpc_id(
+ 			joining_player_network_id, 
+ 			Globals.skipping_intro_cutscene
+ 		)
+ 
+-		player_mid_join_queue.append(joining_player_network_id)
+-
+ 	player_join_queue.clear()
+ 
+ func register_effects() -> void :
+@@ -292,6 +366,31 @@ func generate_session_playlist():
  
  	session_minigame_list = minigames_shuffled
  
@@ -63,7 +202,251 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  func check_player_game_state():
  
-@@ -437,6 +471,9 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
+@@ -305,8 +404,36 @@ func check_player_game_state():
+ 		player_ready_rpc.rpc_id(1, multiplayer.get_unique_id(), GameManager.reconnect)
+ 
+ 
++func _mp8_session_accept_report(peer_id: int) -> bool:
++	if not multiplayer.is_server() or NetworkManager.active_backend == null:
++		return false
++	var sender: int = multiplayer.get_remote_sender_id()
++	if sender == 0:
++		sender = multiplayer.get_unique_id()
++	if sender != peer_id or not NetworkManager.active_backend.connected_players.has(peer_id):
++		return false
++	if _mp8_session_deferred_mid_joins.has(peer_id):
++		return false
++	if not (_mp8_session_initial_ids.has(peer_id) or player_mid_join_queue.has(peer_id)
++			or players_game_ready.has(peer_id)):
++		return false
++	_mp8_session_show_game(peer_id, true)
++	return true
++
++func _mp8_session_show_game(peer_id: int, visible_to_peer: bool) -> void:
++	if peer_id == multiplayer.get_unique_id() or _mp8_session_game_viewers.has(peer_id) == visible_to_peer:
++		return
++	if visible_to_peer:
++		_mp8_session_game_viewers.append(peer_id)
++	else:
++		_mp8_session_game_viewers.erase(peer_id)
++	if is_instance_valid(_mp8_session_visibility):
++		_mp8_session_visibility.update_visibility(peer_id)
++
+ @rpc("any_peer", "call_remote", "reliable")
+ func request_playlist_state_rpc(_requestor_network_id: int):
++	if is_game_session_ended or not _mp8_session_accept_report(_requestor_network_id):
++		return
+ 
+ 	update_playlist_state_rpc.rpc_id(
+ 		_requestor_network_id, 
+@@ -317,9 +444,14 @@ func request_playlist_state_rpc(_requestor_network_id: int):
+ 
+ 
+ @rpc("authority", "call_remote", "reliable")
+-func update_playlist_state_rpc(_minigame_list, next_minigame_index, next_minigame_identifier):
+-
++func update_playlist_state_rpc(_minigame_list, next_minigame_index = null, next_minigame_identifier = null):
++	# MinigameEnd sends only the remaining list. The picker has not selected
++	# another game yet, so this delta cannot complete an initial join snapshot.
++	if (next_minigame_index == null) != (next_minigame_identifier == null):
++		return
+ 	session_minigame_list = _minigame_list
++	if next_minigame_index == null:
++		return
+ 
+ 	session_next_minigame_index = next_minigame_index
+ 	session_next_minigame_identifier = next_minigame_identifier
+@@ -332,20 +464,12 @@ func update_playlist_state_rpc(_minigame_list, next_minigame_index, next_minigam
+ @rpc("any_peer", "call_remote", "reliable")
+ func request_score_state_rpc(_requestor_network_id: int):
+ 
+-	var send_to_all: bool = false
+-
+-	if not total_score_by_network_id.has(_requestor_network_id):
+-		total_score_by_network_id[_requestor_network_id] = 0
+-		send_to_all = true
+-
+-	if not game_score_by_network_id.has(_requestor_network_id):
+-		game_score_by_network_id[_requestor_network_id] = 0
+-		send_to_all = true
++	if is_game_session_ended or not _mp8_session_accept_report(_requestor_network_id):
++		return
+ 
+-	if send_to_all:
+-		update_score_state_rpc.rpc(total_score_by_network_id, game_score_by_network_id)
+-	else:
+-		update_score_state_rpc.rpc_id(_requestor_network_id, total_score_by_network_id, game_score_by_network_id)
++	# Read-only snapshot before admission: never insert or broadcast a zero score
++	# for an unadmitted/deferred peer until _mp8_session_admit_player() runs.
++	update_score_state_rpc.rpc_id(_requestor_network_id, total_score_by_network_id, game_score_by_network_id)
+ 
+ 
+ @rpc("authority", "call_remote", "reliable")
+@@ -361,9 +485,85 @@ func update_score_state_rpc(_total_score_by_network_id, _game_score_by_network_i
+ @rpc("any_peer", "call_remote", "reliable")
+ func player_ready_rpc(_network_id: int, _reconnect: bool):
+ 
++	if not _mp8_session_accept_report(_network_id) or players_game_ready.has(_network_id):
++		return
++	if is_game_session_ended:
++		_mp8_session_refuse_join(_network_id)
++		return
++
+ 	var is_mid_session: bool = player_mid_join_queue.has(_network_id)
++	if not is_mid_session and (_mp8_session_intro_started or not _mp8_session_initial_ids.has(_network_id)):
++		return
++	player_mid_join_queue.erase(_network_id)
++	if is_mid_session and not _mp8_session_can_admit_mid_join():
++		_mp8_session_deferred_mid_joins[_network_id] = _reconnect
++		_mp8_session_show_game(_network_id, false)
++		return
++
++	_mp8_session_admit_player(_network_id, _reconnect, is_mid_session)
++
++func _mp8_session_refuse_join(id: int) -> void:
++	if NetworkManager.active_backend == null or not NetworkManager.active_backend.connected_players.has(id):
++		return
++	if players_game_ready.has(id) or _mp8_session_refused_ids.has(id):
++		return
++	_mp8_session_refused_ids.append(id)
++	NetworkManager.active_backend.refuse_client_rpc.rpc_id(id, id, NetworkManager.RefuseReason.SessionEnded)
++
++func _mp8_session_cleanup_minigame(target_minigame) -> void:
++	if not is_instance_valid(target_minigame) or target_minigame.is_queued_for_deletion():
++		return
++	if multiplayer.is_server():
++		for peer_id in target_minigame._mp8_target_peers():
++			target_minigame.cleanup_rpc.rpc_id(peer_id)
++	target_minigame.cleanup_rpc()
++
++func _mp8_session_announce_initial_peers() -> void:
++	# Only peers covered by this targeted announcement can report before the first briefing.
++	_mp8_session_initial_ids.assign(NetworkManager.active_backend.connected_players.keys())
++	for peer_id in _mp8_session_initial_ids:
++		if peer_id != multiplayer.get_unique_id():
++			NetworkManager.host_loaded.rpc_id(peer_id, Globals.skipping_intro_cutscene)
++
++func _mp8_session_can_admit_mid_join() -> bool:
++	return can_check_for_connect_requests and not is_instance_valid(minigame) and not is_game_session_ended
++
++func _mp8_session_drain_deferred_mid_joins() -> void:
++	if not multiplayer.is_server() or NetworkManager.active_backend == null:
++		return
++	if not _mp8_session_can_admit_mid_join() or _mp8_session_deferred_mid_joins.is_empty():
++		return
++	var deferred: Dictionary = _mp8_session_deferred_mid_joins.duplicate()
++	_mp8_session_deferred_mid_joins.clear()
++	for deferred_id in deferred.keys():
++		if not NetworkManager.active_backend.connected_players.has(deferred_id):
++			continue
++		if players_game_ready.has(deferred_id):
++			continue
++		_mp8_session_admit_player(deferred_id, bool(deferred[deferred_id]), true)
++
++func _mp8_session_broadcast_minigame_loaded(minigame_identifier: int) -> void:
++	# Include admitted debug observers but never lobby or deferred joiners.
++	var roster: Array[int] = players_game_ready.duplicate()
++	for peer_id in roster:
++		if peer_id != multiplayer.get_unique_id():
++			_host_minigame_loaded_rpc.rpc_id(peer_id, minigame_identifier, roster, _mp8_session_load_id)
++
++func _mp8_session_publish_scores() -> void:
++	for peer_id in players_game_ready:
++		if peer_id != multiplayer.get_unique_id():
++			update_score_state_rpc.rpc_id(peer_id, total_score_by_network_id, game_score_by_network_id)
++
++func _mp8_session_admit_player(_network_id: int, _reconnect: bool, is_mid_session: bool) -> void:
+ 	var is_debug: bool = false
+ 
++	# The original reply can arrive during a later briefing even when it never
++	# entered the deferred queue. Send the current selection in both cases.
++	if is_mid_session:
++		_mp8_session_show_game(_network_id, true)
++		update_playlist_state_rpc.rpc_id(
++			_network_id, session_minigame_list, session_next_minigame_index, session_next_minigame_identifier
++		)
+ 
+ 	if NetworkManager.active_backend.connected_players.has(_network_id):
+ 		is_debug = NetworkManager.active_backend.connected_players[_network_id].get("debug", false)
+@@ -378,19 +578,24 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
+ 				PlayerManager.player_presences[player_network_id].get_path()
+ 			)
+ 
+-		debug_player_handler.set_player_rpc.rpc(_network_id)
+-
+ 		players_game_ready.append(_network_id)
++		debug_player_handler.set_player_rpc.rpc(_network_id)
+ 		player_game_ready.emit(_network_id)
+ 
+-		if players_game_ready.size() == NetworkManager.active_backend.connected_players.size():
+-			state_machine.transition_to_rpc.rpc(&"SessionIntro")
++		_mp8_session_recheck_gate()
+ 
+ 
+ 		return
+ 
+ 
+-	var presence = PlayerManager.add_player(_network_id)
++	var presence = PlayerManager.player_presences.get(_network_id)
++	if not is_instance_valid(presence):
++		presence = PlayerManager.add_player(_network_id)
++
++	if not total_score_by_network_id.has(_network_id):
++		total_score_by_network_id[_network_id] = 0
++	if not game_score_by_network_id.has(_network_id):
++		game_score_by_network_id[_network_id] = 0
+ 
+ 	PlayerManager.propagate_player_rpc.rpc(_network_id, presence.get_path())
+ 
+@@ -415,6 +620,9 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
+ 		player_reconnected.emit(_network_id)
+ 
+ 	players_game_ready.append(_network_id)
++	if is_mid_session:
++		intermission_manager.screen_briefing.update_briefing_screen()
++	_mp8_session_publish_scores()
+ 	player_game_ready.emit(_network_id)
+ 
+ 	if is_mid_session:
+@@ -426,21 +634,49 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
+ 			"music_index": MusicManager.current_active_track_index
+ 		})
+ 		intermission_manager.cutscene_intro.reset_nametags_rpc.rpc_id(_network_id, PlayerManager.player_presences.keys())
+-		intermission_manager.screen_briefing.update_briefing_screen()
+ 		intermission_manager.screen_briefing.update_player_data_rpc.rpc(total_score_by_network_id)
+-		reset_managed_instances_rpc.rpc()
++		for peer_id in players_game_ready:
++			reset_managed_instances_rpc.rpc_id(peer_id)
+ 
+ 		return
+ 
+-	if players_game_ready.size() == NetworkManager.active_backend.connected_players.size():
+-		state_machine.transition_to_rpc.rpc(&"SessionIntro")
++	_mp8_session_recheck_gate()
++
++# The first session gate is independent of minigame loading. Compare actual IDs,
++# and claim the transition before broadcasting so reentrant/late reports cannot
++# restart the intro. Mid-session admission still follows the existing RPC path.
++func _mp8_session_recheck_gate() -> void:
++	if not is_inside_tree() or is_game_session_ended or not multiplayer.is_server() or NetworkManager.active_backend == null:
++		return
++	var connected: Dictionary = NetworkManager.active_backend.connected_players
++	var valid_ready: Array[int] = []
++	for id in players_game_ready:
++		if connected.has(id) and not valid_ready.has(id):
++			valid_ready.append(id)
++	players_game_ready.assign(valid_ready)
++	if _mp8_session_intro_started or _mp8_session_singleplayer_delay_pending:
++		return
++	if state_machine.current_state != state_machine.get_node(state_machine.initial_state):
++		return
++	if _mp8_session_initial_ids.is_empty() or not connected.has(multiplayer.get_unique_id()):
++		return
++	for id in _mp8_session_initial_ids:
++		if not players_game_ready.has(id):
++			return
++	_mp8_session_intro_started = true
++	state_machine.transition_to_rpc.rpc(&"SessionIntro")
  
  func load_minigame(minigame_identifier: Globals.MinigameIdentifier, _is_round: bool, _total_rounds: int = -1, ):
  
@@ -73,9 +456,30 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  	Globals.current_minigame_identifier = minigame_identifier
  
  	if multiplayer.is_server():
-@@ -455,10 +492,28 @@ func load_minigame(minigame_identifier: Globals.MinigameIdentifier, _is_round: b
  
- 		minigame.cleanup_rpc.rpc()
++		_mp8_session_load_id += 1
++		can_check_for_connect_requests = false
+ 		if _total_rounds >= 0:
+ 			session_current_minigame_round = 1
+ 			session_current_minigame_max_rounds = _total_rounds
+@@ -448,20 +684,44 @@ func load_minigame(minigame_identifier: Globals.MinigameIdentifier, _is_round: b
+ 		DecalManager.clear_rpc.rpc()
+ 		PropManager.clear_rpc.rpc()
+ 
+-	if minigame != null:
++	if is_instance_valid(minigame):
+ 
+-		minigame.minigame_loaded.disconnect(_on_minigame_loaded)
+-		minigame.minigame_ready.disconnect(_on_minigame_ready)
++		if minigame.minigame_loaded.is_connected(_on_minigame_loaded):
++			minigame.minigame_loaded.disconnect(_on_minigame_loaded)
++		if minigame.minigame_ready.is_connected(_on_minigame_ready):
++			minigame.minigame_ready.disconnect(_on_minigame_ready)
+ 
+-		minigame.cleanup_rpc.rpc()
++		if not minigame.is_queued_for_deletion():
++			_mp8_session_cleanup_minigame(minigame)
++		minigame = null
  		await get_tree().create_timer(1.0).timeout
 +		if load_serial != _mp8_load_serial:
 +			return # A later load/cleanup has already taken ownership of this handoff.
@@ -95,14 +499,20 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
 +	_mp8_trace("instantiate 完成")
 +
  	minigame = minigame_instance
++	minigame._mp8_load_id = _mp8_session_load_id
++	minigame._mp8_rpc_targets.assign(players_game_ready)
 +	if multiplayer.is_server():
 +		# Bind before add_child: ready/finished signals can run synchronously there.
 +		# Loading is deliberately eligible; a round need not reach Play to be rescued.
 +		_mp8_round_open(int(minigame_identifier))
  
  	minigame.host_loaded.connect(_on_host_minigame_loaded)
- 	minigame.minigame_loaded.connect(_on_minigame_loaded)
-@@ -479,10 +534,161 @@ func load_minigame(minigame_identifier: Globals.MinigameIdentifier, _is_round: b
+-	minigame.minigame_loaded.connect(_on_minigame_loaded)
++	minigame.minigame_loaded.connect(_on_minigame_loaded.bind(_mp8_session_load_id))
+ 	minigame.minigame_ready.connect(_on_minigame_ready)
+ 
+ 	if multiplayer.is_server():
+@@ -479,10 +739,161 @@ func load_minigame(minigame_identifier: Globals.MinigameIdentifier, _is_round: b
  
  	GameManager.minigame_loaded.emit(minigame_identifier)
  	GameManager.current_minigame_identifier = minigame_identifier
@@ -264,7 +674,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  	if is_current_game_cutscene():
  		for key in game_score_by_network_id.keys():
  			game_score_by_network_id[key] = 0
-@@ -490,7 +696,7 @@ func update_scores(more_rounds: bool):
+@@ -490,7 +901,7 @@ func update_scores(more_rounds: bool):
  			round_score_by_network_id[key] = 0
  
  	for k in game_score_by_network_id.keys():
@@ -273,7 +683,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if not more_rounds:
  		for k in game_score_by_network_id.keys():
-@@ -514,6 +720,9 @@ func clear_game_scores():
+@@ -514,6 +925,9 @@ func clear_game_scores():
  @rpc("authority", "call_local", "reliable")
  func clear_minigame_rpc(was_cutscene_minigame: bool):
  
@@ -283,17 +693,152 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  	MusicManager.filter_controller.begin_shift(MusicManager.filter_controller.effect_low_pass.cutoff_hz, 300, 0)
  
  	if multiplayer.is_server():
-@@ -621,6 +830,9 @@ func _on_peer_disconnected(_network_id: int):
+@@ -524,11 +938,15 @@ func clear_minigame_rpc(was_cutscene_minigame: bool):
+ 		if was_cutscene_minigame:
+ 			MusicManager.start_playing_music_host(true, 3.0, false, 3.0)
  
+-	if minigame != null:
++	if is_instance_valid(minigame):
+ 
+-		minigame.minigame_loaded.disconnect(_on_minigame_loaded)
+-		minigame.minigame_ready.disconnect(_on_minigame_ready)
+-		minigame.cleanup_rpc.rpc()
++		if minigame.minigame_loaded.is_connected(_on_minigame_loaded):
++			minigame.minigame_loaded.disconnect(_on_minigame_loaded)
++		if minigame.minigame_ready.is_connected(_on_minigame_ready):
++			minigame.minigame_ready.disconnect(_on_minigame_ready)
++		if not minigame.is_queued_for_deletion():
++			minigame.cleanup_rpc()
++		minigame = null
+ 
+ 	if was_cutscene_minigame:
+ 
+@@ -553,28 +971,29 @@ func receive_scores_rpc(_total_scores: Dictionary, _game_scores: Dictionary):
+ 	game_score_by_network_id = _game_scores
+ 
+ @rpc("any_peer", "call_remote", "reliable")
+-func _host_minigame_loaded_rpc(minigame_identifer: Globals.MinigameIdentifier):
+-
++func _host_minigame_loaded_rpc(minigame_identifer: Globals.MinigameIdentifier, roster: Array = [], load_id: int = 0):
++	if multiplayer.is_server() or multiplayer.get_remote_sender_id() != get_multiplayer_authority():
++		return
++	if load_id <= _mp8_session_load_id or not roster.has(multiplayer.get_unique_id()) or not roster.has(get_multiplayer_authority()):
++		return
++	_mp8_session_load_id = load_id
++	players_game_ready.assign(roster)
+ 	load_minigame(minigame_identifer, false)
+ 
+ @rpc("any_peer", "call_local", "reliable")
+-func _client_minigame_loaded_rpc(network_id: int):
++func _client_minigame_loaded_rpc(network_id: int, load_id: int = 0):
+ 
+-	if multiplayer.is_server():
+-
+-		minigame_players_loaded.append(network_id)
+-		minigame_players_loaded.sort()
+-
+-		if minigame_players_loaded == network_players_loaded:
+-
+-			minigame.all_players_loaded()
++	# Preserve this legacy signal/RPC entry point, including its original sender
++	# context, but let Minigame own identity validation and the one-time gate.
++	if multiplayer.is_server() and is_instance_valid(minigame):
++		minigame.player_loaded(network_id, load_id)
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func hide_score_screen_rpc():
+ 
+ 	intermission_manager.screen_score.hide_score_screen()
+ 
+-@rpc("any_peer", "call_local", "reliable")
++@rpc("authority", "call_local", "reliable")
+ func reset_managed_instances_rpc():
+ 
+ 	PropManager.reset()
+@@ -588,12 +1007,26 @@ func _on_debug_specifics_initialized(_minigame_transform: Transform3D):
+ 	debug_player_handler.pivot.global_transform = _minigame_transform
+ 	debug_player_handler.debug_player_camera.global_transform = _minigame_transform
+ 
++func _mp8_on_join_refused(network_id: int, refuse_reason) -> void:
++	if NetworkManager.active_backend == null or multiplayer == null or multiplayer.is_server():
++		return
++	if network_id != multiplayer.get_unique_id():
++		return
++	if refuse_reason != NetworkManager.RefuseReason.SessionEnded:
++		return
++	# SessionEnd can set the credits flag before the targeted refusal arrives.
++	_mp8_return_to_menu("LOC_ROOM_DISBANDED")
++
+ func _on_host_disconnected():
+ 
+ 	if is_viewing_final_credits:
+ 		return
++	_mp8_return_to_menu("LOC_ROOM_HOST_LEFT")
+ 
+-	if multiplayer:
++func _mp8_return_to_menu(message: String) -> void:
++	if not is_inside_tree():
++		return
++	if multiplayer and NetworkManager.active_backend != null:
+ 		NetworkManager.cancel(multiplayer.get_unique_id())
+ 
+ 	MusicManager.stop_playing_music(3.0)
+@@ -604,7 +1037,7 @@ func _on_host_disconnected():
+ 		if get_viewport():
+ 			get_viewport().gui_release_focus()
+ 
+-	GameManager.main_menu_dialog_message = tr("LOC_ROOM_HOST_LEFT")
++	GameManager.main_menu_dialog_message = tr(message)
+ 
+ 	if not is_inside_tree():
+ 		return
+@@ -616,14 +1049,33 @@ func _on_host_disconnected():
+ 
+ func _on_peer_disconnected(_network_id: int):
+ 
++	_mp8_session_refused_ids.erase(_network_id)
++	_on_player_removed_from_join_queue(_network_id)
+ 	if is_viewing_final_credits:
+ 		return
+ 
++	var participant: bool = PlayerManager.player_presences.has(_network_id)
++	# The backend remembers only the most recent connection. Move an existing
++	# score claim with a departing waiter before remove_player_rpc erases its
++	# predecessor. No score is awarded or published until actual admission.
++	if not participant and NetworkManager.active_backend != null:
++		var departing: Dictionary = NetworkManager.active_backend.connected_players.get(_network_id, {})
++		var previous_id: int = departing.get("reconnect_id", 0)
++		if previous_id > 0 and previous_id != _network_id and disconnected_scores_by_id.has(previous_id):
++			disconnected_scores_by_id[_network_id] = disconnected_scores_by_id[previous_id]
++			disconnected_scores_by_id.erase(previous_id)
  	NetworkManager.remove_player_rpc.rpc(_network_id)
- 	PlayerManager.remove_player_rpc.rpc(_network_id)
+-	PlayerManager.remove_player_rpc.rpc(_network_id)
+-
+-	if player_join_queue.has(_network_id):
+-		player_join_queue.erase(_network_id)
++	if participant:
++		PlayerManager.remove_player_rpc.rpc(_network_id)
++	_mp8_session_forget_peer(_network_id)
++	_mp8_session_initial_ids.erase(_network_id)
++	_mp8_session_recheck_gate()
++	# A queued peer or a debug observer never owned a gameplay character.
++	if not participant:
++		return
 +	if multiplayer.is_server() and _mp8_round_active:
 +		_mp8_vote_yes.erase(_network_id)
 +		_mp8_vote_recount()
  
- 	if player_join_queue.has(_network_id):
- 		player_join_queue.erase(_network_id)
-@@ -643,9 +855,62 @@ func _on_peer_disconnected(_network_id: int):
+ 	if player_reconnected_queue.has(_network_id):
+ 		player_reconnected_queue.erase(_network_id)
+@@ -635,6 +1087,7 @@ func _on_peer_disconnected(_network_id: int):
+ 		total_score_by_network_id.erase(_network_id)
+ 		round_score_by_network_id.erase(_network_id)
+ 		game_score_by_network_id.erase(_network_id)
++		_mp8_session_publish_scores()
+ 
+ 		player_removal_queue.append(_network_id)
+ 
+@@ -643,9 +1096,38 @@ func _on_peer_disconnected(_network_id: int):
  		)
  		intermission_manager.screen_briefing.update_player_data_rpc.rpc(total_score_by_network_id)
  
@@ -317,46 +862,71 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  	if minigame:
  		minigame.player_disconnected(_network_id)
  
-+# [MP8] T44 第 0 项：掉线之后重新求值一次加载闸门。
-+#
-+# 两种掉线时机的修法不一样，所以**剔除和重算两件都要做**：
-+#   · 上报**之前**掉 → 分母减 1 后其实正好相等，光重算就够；
-+#   · 上报**之后**掉 → `players_loaded` 比分母多一个，**不先剔除就永远相等不了**。
-+#
-+# ⚠️ `is_all_player_loaded` 当「已经放行过」的旗子用：15 个小游戏的
-+#    `all_players_loaded()` 覆写都在服务器侧把它置 true（逐个核对过），所以它可信。
-+#    没有这道判断的话，**开局之后**再有人掉线会把整局重新 initialize 一遍。
-+# ⚠️ 只在服务器跑：闸门本体也是 `if multiplayer.is_server()` 包着的。
++# [MP8] T44: disconnect and normal reports use the same participant-ID gate.
++# PlayerManager's call_local removal above has already updated the roster.
 +func _mp8_recheck_load_gate(_network_id: int) -> void :
 +
 +	if not multiplayer.is_server():
 +		return
 +	if not is_instance_valid(minigame):
 +		return
-+	if minigame.is_all_player_loaded:
-+		return
-+
-+	var before: int = minigame.players_loaded.size()
 +	minigame.players_loaded.erase(_network_id)
-+
-+	var have: int = minigame.players_loaded.size()
-+	var want: int = PlayerManager.player_presences.size()
-+	var pass_now: bool = want > 0 and have >= want
-+
-+	print("[MP8] 掉线闸门重算：%d 掉线 → 已上报 %d（剔除前 %d）/ 在场 %d —— %s" % [
-+		_network_id, have, before, want, "闸门放行" if pass_now else "还有人没上报，继续等"
-+	])
-+
-+	if not pass_now:
-+		return
-+
-+	minigame.all_players_loaded()
++	minigame._mp8_load_recheck_gate()
 +
 +
  func _on_minigame_pick_finished(minigame_index: int):
  	if debug_no_shuffle:
  		minigame_index = 0
-@@ -707,15 +972,62 @@ func _on_host_overlay_minigame_selected(minigame_identifier: Globals.MinigameIde
+@@ -669,15 +1151,17 @@ func _on_minigame_pick_finished(minigame_index: int):
+ 		max(total_rounds, 1)
+ 	)
+ 
+-func _on_minigame_loaded(_network_id: int):
++func _on_minigame_loaded(_network_id: int, load_id: int):
++	if load_id != _mp8_session_load_id:
++		return
+ 
+ 	capture_input = false
+ 
+ 	if _network_id == 1:
+ 		minigame_players_loaded.append(1)
+-		_host_minigame_loaded_rpc.rpc(GameManager.current_minigame_identifier)
++		_mp8_session_broadcast_minigame_loaded(GameManager.current_minigame_identifier)
+ 	else:
+-		_client_minigame_loaded_rpc.rpc(_network_id)
++		_client_minigame_loaded_rpc.rpc_id(1, _network_id, load_id)
+ 
+ func _on_minigame_ready(_network_id: int):
+ 
+@@ -690,15 +1174,24 @@ func _on_minigame_ready(_network_id: int):
+ 		)
+ 
+ func _on_host_minigame_loaded():
+-	_host_minigame_loaded_rpc.rpc(GameManager.current_minigame_identifier)
++	_mp8_session_broadcast_minigame_loaded(GameManager.current_minigame_identifier)
+ 
+ func _on_player_added_to_join_queue(network_id: int):
+-
++	if is_game_session_ended:
++		_mp8_session_refuse_join(network_id)
++		return
++	if NetworkManager.active_backend == null or not NetworkManager.active_backend.connected_players.has(network_id):
++		return
++	if players_game_ready.has(network_id) or player_mid_join_queue.has(network_id) or player_join_queue.has(network_id) or _mp8_session_deferred_mid_joins.has(network_id):
++		return
++	if _mp8_session_initial_ids.has(network_id):
++		return
+ 	player_join_queue.append(network_id)
+ 
+ func _on_player_removed_from_join_queue(network_id: int):
+-
+ 	player_join_queue.erase(network_id)
++	player_mid_join_queue.erase(network_id)
++	_mp8_session_deferred_mid_joins.erase(network_id)
+ 
+ func _on_host_overlay_minigame_selected(minigame_identifier: Globals.MinigameIdentifier):
+ 
+@@ -707,20 +1200,70 @@ func _on_host_overlay_minigame_selected(minigame_identifier: Globals.MinigameIde
  
  	load_minigame(minigame_identifier, false, 1)
  
@@ -421,7 +991,42 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  func _on_score_screen_finished():
  
-@@ -774,3 +1086,755 @@ func _viewport_size_changed():
+ 	if not multiplayer.is_server():
+ 		return
++	# A solo outro goes straight to the menu without emitting game_session_ended.
++	if session_minigame_list.is_empty():
++		_on_game_session_ended()
+ 
+ 	var is_cutscene: bool = false
+ 	if session_minigame_list.size() > 0:
+@@ -750,19 +1293,16 @@ func _on_player_reconnected(_network_id):
+ 				disconnected_scores_by_id.erase(previous_id)
+ 				total_score_by_network_id[_network_id] = previous_score
+ 
+-	intermission_manager.screen_briefing.update_player_data_rpc.rpc(total_score_by_network_id)
+-	reset_managed_instances_rpc.rpc()
+-
+ func _on_game_session_ended():
+ 	is_game_session_ended = true
+-
+-	for joining_player_network_id in player_join_queue:
+-
+-		NetworkManager.active_backend.refuse_client_rpc.rpc_id(
+-			joining_player_network_id, joining_player_network_id, NetworkManager.RefuseReason.SessionEnded
+-		)
+-
++	can_check_for_connect_requests = false
++	var pending: Array = player_join_queue + player_mid_join_queue
++	pending.append_array(_mp8_session_deferred_mid_joins.keys())
+ 	player_join_queue.clear()
++	player_mid_join_queue.clear()
++	_mp8_session_deferred_mid_joins.clear()
++	for id in pending:
++		_mp8_session_refuse_join(id)
+ 
+ func _viewport_size_changed():
+ 
+@@ -774,3 +1314,755 @@ func _viewport_size_changed():
  	for cr in effect_rects:
  		cr.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
  		cr.set_deferred("size", vp_size)
@@ -855,7 +1460,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
 +	var roster_changed: bool = _mp8_vote_sync_roster()
 +	var n: int = _mp8_vote_roster_cache.size()
 +	var need: int = int(floor(float(n) / 2.0)) + 1
-+	if roster_changed or need != _mp8_vote_last_need or n < 2:
++	if roster_changed or need != _mp8_vote_last_need or (n < 2 and _mp8_vote_deadline >= 0.0):
 +		_mp8_vote_recount()
 +		if roster_changed:
 +			return

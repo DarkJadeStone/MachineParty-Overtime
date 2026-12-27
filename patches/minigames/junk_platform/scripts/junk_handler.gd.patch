@@ -52,7 +52,7 @@ diff --git a/minigames/junk_platform/scripts/junk_handler.gd b/minigames/junk_pl
  func _ready() -> void :
  
  	if multiplayer.is_server():
-@@ -39,6 +76,11 @@ func _physics_process(_delta: float) -> void :
+@@ -39,16 +76,39 @@ func _physics_process(_delta: float) -> void :
  	if active:
  		elapsed += _delta
  
@@ -63,11 +63,15 @@ diff --git a/minigames/junk_platform/scripts/junk_handler.gd b/minigames/junk_pl
 +
  	var data: Dictionary[int, Transform3D]
  	for k in junk_instances.keys():
- 		if junk_instances[k].active:
-@@ -46,9 +88,25 @@ func _physics_process(_delta: float) -> void :
- 
- 	updata_junk_positions_rpc.rpc(data)
- 
+-		if junk_instances[k].active:
+-			data[k] = junk_instances[k].global_transform
++		var junk: JunkCubeRigidbody = junk_instances[k]
++		if is_instance_valid(junk) and junk.active:
++			data[k] = junk.global_transform
++
++	if not data.is_empty():
++		updata_junk_positions_rpc.rpc(data)
++
 +# [MP8] 2026-08-25：暂停落石必须是**处理器自己的状态**，不能只靠「把计时器停掉」。
 +#
 +# 老写法只在 junk_platform._mp8_apply_junk_speed() 里 `timer.stop()`，
@@ -75,8 +79,9 @@ diff --git a/minigames/junk_platform/scripts/junk_handler.gd b/minigames/junk_pl
 +# （或处理器被重新激活），暂停就被悄悄撤销了，而 HUD 还显示着「暂停落石」。
 +# 这就是「暂停保证全局生效」缺的那一块：状态得留在被控对象身上。
 +var mp8_paused: bool = false
-+
-+
+ 
+-	updata_junk_positions_rpc.rpc(data)
+ 
  func set_active(_active: bool):
  	active = _active
 +
@@ -90,7 +95,23 @@ diff --git a/minigames/junk_platform/scripts/junk_handler.gd b/minigames/junk_pl
  		timer.start(spawn_interval)
  
  func add_spawn_point(_network_id: int, _position: Vector3):
-@@ -72,6 +130,13 @@ func updata_junk_positions_rpc(data: Dictionary[int, Transform3D]):
+@@ -61,17 +121,27 @@ func remove_spawn_point(_network_id: int):
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func register_junk_cube_rpc(index: int, junk_cube_path: NodePath):
+-	junk_instances[index] = get_node(junk_cube_path)
++	var junk_node: Node = get_node_or_null(junk_cube_path)
++	if is_instance_valid(junk_node):
++		junk_instances[index] = junk_node
+ 
+ @rpc("any_peer", "call_remote", "unreliable_ordered")
+ func updata_junk_positions_rpc(data: Dictionary[int, Transform3D]):
+ 
+ 	for key in data.keys():
+-		junk_instances[key].global_transform = data[key]
++		if junk_instances.has(key) and is_instance_valid(junk_instances[key]):
++			junk_instances[key].global_transform = data[key]
+ 
  
  
  func _on_timer_timeout():
@@ -104,7 +125,7 @@ diff --git a/minigames/junk_platform/scripts/junk_handler.gd b/minigames/junk_pl
  	for p in spawn_points.values():
  		var junk_instance: JunkCubeRigidbody
  		if not caught_junk.is_empty():
-@@ -111,3 +176,56 @@ func _on_catcher_body_entered(body):
+@@ -111,3 +181,56 @@ func _on_catcher_body_entered(body):
  	if body is JunkCubeRigidbody:
  		body.reset_rpc.rpc()
  		caught_junk.append(body)

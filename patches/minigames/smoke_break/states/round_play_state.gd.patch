@@ -1,20 +1,92 @@
 diff --git a/minigames/smoke_break/states/round_play_state.gd b/minigames/smoke_break/states/round_play_state.gd
 --- a/minigames/smoke_break/states/round_play_state.gd
 +++ b/minigames/smoke_break/states/round_play_state.gd
-@@ -37,6 +37,12 @@ func enter(_msg: Dictionary = {}) -> void :
+@@ -6,6 +6,9 @@ var countdown_timer: int = 0
+ 
+ var tracked_players: Dictionary[int, SmokeBreakPlayer]
+ var finished_players: Array[int]
++var _mp8_round_ended: bool = false
++var _mp8_run_id: int = 0
++var _mp8_exit_callbacks: Dictionary[int, Callable] = {}
+ 
+ signal timer_updated(time_left)
+ 
+@@ -26,28 +29,68 @@ func enter(_msg: Dictionary = {}) -> void :
+ 	state_time = 0.0
+ 
+ 	countdown_timer = countdown_time
++	_mp8_run_id += 1
++	var run_id: int = _mp8_run_id
++	_mp8_round_ended = false
+ 
+ 	if not multiplayer.is_server():
+ 		return
+ 
++	_mp8_disconnect_tracked_players()
++
+ 	var active_players = owner.active_players.duplicate()
+ 	for ap in active_players:
+-		tracked_players[ap.player_presence.network_id] = ap
+-		ap.cigarette_finished.connect(_on_player_finished)
++		if not is_instance_valid(ap) or ap.is_queued_for_deletion() or ap.player_presence == null:
++			continue
++		var nid: int = ap.player_presence.network_id
++		tracked_players[nid] = ap
++		if not ap.cigarette_finished.is_connected(_on_player_finished):
++			ap.cigarette_finished.connect(_on_player_finished)
++		var exit_cb := _on_tracked_player_exiting.bind(nid)
++		_mp8_exit_callbacks[nid] = exit_cb
++		if not ap.tree_exiting.is_connected(exit_cb):
++			ap.tree_exiting.connect(exit_cb)
++
++	if _mp8_all_tracked_finished():
++		_mp8_finish_round()
++		return
  
  	while countdown_timer >= 0:
- 
++		if _mp8_round_ended or run_id != _mp8_run_id or not is_inside_tree():
++			return
++
 +		# [MP8] 手调座位时把倒计时冻住 —— 不然摆到一半这一轮就结束、人被枪毙了。
 +		# 用 `owner.get()` 取标志位：属性不存在时返回 null，不会报错，
 +		# 所以不开手调模式时这个 while 一次都不进，与原版逐值一致。
 +		while owner.get("mp8_edit_paused") == true:
 +			await get_tree().create_timer(0.25).timeout
++			if _mp8_round_ended or run_id != _mp8_run_id or not is_inside_tree():
++				return
 +
++		_mp8_prune_tracked_players()
++		if _mp8_all_tracked_finished():
++			_mp8_finish_round()
++			return
+ 
  		countdown_timer -= 1
  		tick_rpc.rpc(countdown_timer + 1)
  		await get_tree().create_timer(1.0).timeout
-@@ -60,6 +66,19 @@ func update_physics(_delta: float) -> void :
++		if _mp8_round_ended or run_id != _mp8_run_id or not is_inside_tree():
++			return
+ 
+-	for ap in owner.active_players:
+-		ap.set_active_rpc.rpc(false)
++	if _mp8_round_ended or run_id != _mp8_run_id or not is_inside_tree():
++		return
+ 
+-	state_machine.transition_to_rpc.rpc(&"RoundEnd")
++	for ap in owner.active_players.duplicate():
++		if is_instance_valid(ap) and not ap.is_queued_for_deletion():
++			ap.set_active_rpc.rpc(false)
++
++	_mp8_finish_round()
+ 
+ func exit(_msg: Dictionary = {}) -> void :
+-	pass
++	_mp8_round_ended = true
++	_mp8_run_id += 1
++	_mp8_disconnect_tracked_players()
+ 
+ func update(_delta: float) -> void :
+ 	pass
+@@ -60,6 +103,19 @@ func update_physics(_delta: float) -> void :
  @rpc("any_peer", "call_local", "reliable")
  func tick_rpc(time):
  	timer_updated.emit(time)
@@ -34,3 +106,63 @@ diff --git a/minigames/smoke_break/states/round_play_state.gd b/minigames/smoke_
  	SoundManager.play_omni_rpc.rpc(
  		"ekg_beep", 
  		&"MINIGAME_SFX", 
+@@ -69,10 +125,56 @@ func tick_rpc(time):
+ 
+ 
+ 
++func _mp8_disconnect_tracked_players() -> void :
++	for nid in tracked_players.keys():
++		var ap = tracked_players[nid]
++		if is_instance_valid(ap):
++			if ap.cigarette_finished.is_connected(_on_player_finished):
++				ap.cigarette_finished.disconnect(_on_player_finished)
++			if _mp8_exit_callbacks.has(nid) and ap.tree_exiting.is_connected(_mp8_exit_callbacks[nid]):
++				ap.tree_exiting.disconnect(_mp8_exit_callbacks[nid])
++	tracked_players.clear()
++	finished_players.clear()
++	_mp8_exit_callbacks.clear()
++
++func _mp8_prune_tracked_players() -> void :
++	for nid in tracked_players.keys().duplicate():
++		var ap = tracked_players[nid]
++		if not is_instance_valid(ap) or ap.is_queued_for_deletion() or not ap.is_inside_tree():
++			tracked_players.erase(nid)
++			finished_players.erase(nid)
++			_mp8_exit_callbacks.erase(nid)
++
++func _mp8_all_tracked_finished() -> bool:
++	for nid in tracked_players.keys():
++		if not finished_players.has(nid):
++			return false
++	return true
++
++func _mp8_finish_round() -> void :
++	if _mp8_round_ended or not is_inside_tree():
++		return
++	_mp8_round_ended = true
++	state_machine.transition_to_rpc.rpc(&"RoundEnd")
++
++func _on_tracked_player_exiting(_network_id: int) -> void :
++	if _mp8_round_ended or not is_inside_tree():
++		return
++	tracked_players.erase(_network_id)
++	finished_players.erase(_network_id)
++	_mp8_exit_callbacks.erase(_network_id)
++	_mp8_prune_tracked_players()
++	if _mp8_all_tracked_finished():
++		_mp8_finish_round()
++
+ func _on_player_finished(_network_id: int):
++	if _mp8_round_ended or not is_inside_tree():
++		return
++
++	_mp8_prune_tracked_players()
+ 
+-	if not finished_players.has(_network_id):
++	if tracked_players.has(_network_id) and not finished_players.has(_network_id):
+ 		finished_players.append(_network_id)
+ 
+-	if finished_players.size() == tracked_players.size():
+-		state_machine.transition_to_rpc.rpc(&"RoundEnd")
++	if _mp8_all_tracked_finished():
++		_mp8_finish_round()

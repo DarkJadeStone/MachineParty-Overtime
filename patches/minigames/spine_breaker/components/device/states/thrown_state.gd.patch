@@ -1,7 +1,59 @@
 diff --git a/minigames/spine_breaker/components/device/states/thrown_state.gd b/minigames/spine_breaker/components/device/states/thrown_state.gd
 --- a/minigames/spine_breaker/components/device/states/thrown_state.gd
 +++ b/minigames/spine_breaker/components/device/states/thrown_state.gd
-@@ -86,6 +86,12 @@ func update_physics(_delta: float) -> void :
+@@ -4,6 +4,8 @@ extends State
+ 
+ var thrower: SpineBreakerPlayer
+ var tween_in_air: Tween
++var _mp8_throw_token: int = 0
++var _mp8_phys_exception_thrower: SpineBreakerPlayer = null
+ 
+ func init() -> void :
+ 
+@@ -17,6 +19,13 @@ func can_enter() -> bool:
+ 
+ func enter(_msg: Dictionary = {}) -> void :
+ 	state_time = 0.0
++	_mp8_throw_token += 1
++	var throw_token: int = _mp8_throw_token
++
++	if _mp8_phys_exception_thrower != null:
++		if is_instance_valid(owner) and is_instance_valid(_mp8_phys_exception_thrower):
++			owner.remove_collision_exception_with(_mp8_phys_exception_thrower)
++		_mp8_phys_exception_thrower = null
+ 
+ 	thrower = _msg.get("thrower")
+ 	var start_position = _msg.get("start_position")
+@@ -27,9 +36,13 @@ func enter(_msg: Dictionary = {}) -> void :
+ 	if time_left <= 1.0 and thrower and thrower is SpineBreakerPlayer:
+ 		thrower.trigger_achievement_rpc.rpc()
+ 
+-	thrower.set_spine_breaker_rpc.rpc(false, true)
+-	owner.thrown_collision_exceptions.append(thrower)
+-	clear_thrower_exception(0.5)
++	if thrower != null and is_instance_valid(thrower):
++		thrower.set_spine_breaker_rpc.rpc(false, true)
++		if not owner.thrown_collision_exceptions.has(thrower):
++			owner.thrown_collision_exceptions.append(thrower)
++		owner.add_collision_exception_with(thrower)
++		_mp8_phys_exception_thrower = thrower
++		clear_thrower_exception(0.5, throw_token, thrower)
+ 
+ 	owner.can_rotate = false
+ 
+@@ -51,6 +64,11 @@ func enter(_msg: Dictionary = {}) -> void :
+ 
+ func exit(_msg: Dictionary = {}) -> void :
+ 
++	_mp8_throw_token += 1
++	if _mp8_phys_exception_thrower != null:
++		if is_instance_valid(owner) and is_instance_valid(_mp8_phys_exception_thrower):
++			owner.remove_collision_exception_with(_mp8_phys_exception_thrower)
++		_mp8_phys_exception_thrower = null
+ 	owner.thrown_collision_exceptions.clear()
+ 	owner.can_rotate = true
+ 
+@@ -86,6 +104,12 @@ func update_physics(_delta: float) -> void :
  			if not player.active:
  				continue
  
@@ -14,7 +66,7 @@ diff --git a/minigames/spine_breaker/components/device/states/thrown_state.gd b/
  			var distance = owner.global_position.distance_to(player.global_position)
  			if distance < closest_distance:
  				closest_distance = distance
-@@ -95,7 +101,7 @@ func update_physics(_delta: float) -> void :
+@@ -95,14 +119,92 @@ func update_physics(_delta: float) -> void :
  			closest = thrower
  
  		state_machine.transition_to(&"Follow", {
@@ -22,11 +74,36 @@ diff --git a/minigames/spine_breaker/components/device/states/thrown_state.gd b/
 +			"target": closest,
  		})
  
- func clear_thrower_exception(delay):
-@@ -104,6 +110,62 @@ func clear_thrower_exception(delay):
+-func clear_thrower_exception(delay):
++func clear_thrower_exception(delay: float, token: int = -1, target_thrower: SpineBreakerPlayer = null):
++
++	if not is_inside_tree():
++		return
++	var tree := get_tree()
++	if tree == null:
++		return
  
- 	owner.thrown_collision_exceptions.clear()
- 
+-	await get_tree().create_timer(delay)
++	await tree.create_timer(delay).timeout
++
++	if not is_inside_tree() or not is_instance_valid(owner):
++		return
++	if token != -1 and token != _mp8_throw_token:
++		return
++
++	if target_thrower != null:
++		owner.thrown_collision_exceptions.erase(target_thrower)
++		if _mp8_phys_exception_thrower == target_thrower:
++			if is_instance_valid(target_thrower):
++				owner.remove_collision_exception_with(target_thrower)
++			_mp8_phys_exception_thrower = null
++	else:
++		owner.thrown_collision_exceptions.clear()
++		if _mp8_phys_exception_thrower != null:
++			if is_instance_valid(_mp8_phys_exception_thrower):
++				owner.remove_collision_exception_with(_mp8_phys_exception_thrower)
++			_mp8_phys_exception_thrower = null
++
 +
 +# ═══════════════════════════════════════════════════════════════════════════
 +# [MP8] 🩸 一个人身上只能有一台机器 —— 这里是那条漏掉的守卫
@@ -81,12 +158,12 @@ diff --git a/minigames/spine_breaker/components/device/states/thrown_state.gd b/
 +	if p.has_spine_breaker:
 +		return false
 +	return true
-+
-+
+ 
+-	owner.thrown_collision_exceptions.clear()
+ 
  func _on_player_attach_entered(body):
  
- 	if not active:
-@@ -115,6 +177,19 @@ func _on_player_attach_entered(body):
+@@ -115,6 +217,19 @@ func _on_player_attach_entered(body):
  	if owner.thrown_collision_exceptions.has(body):
  		return
  

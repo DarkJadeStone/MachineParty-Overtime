@@ -424,7 +424,7 @@ diff --git a/minigames/spine_breaker/scripts/spine_breaker.gd b/minigames/spine_
  	check_game_end()
  
  func check_game_end():
-@@ -144,17 +492,33 @@ func check_game_end():
+@@ -144,24 +492,40 @@ func check_game_end():
  	finished = true
  
  	set_playing_rpc.rpc(false)
@@ -460,6 +460,15 @@ diff --git a/minigames/spine_breaker/scripts/spine_breaker.gd b/minigames/spine_
  	player_scores_finalized.emit(player_scores)
  
  	await get_tree().create_timer(2.0).timeout
+-	set_minigame_sfx_linear_volume_rpc.rpc(0.0)
++	mp8_set_sfx_linear_volume(0.0)
+ 
+ 	state_machine.transition_to_rpc.rpc(&"Finished")
+-	set_effects_visibility_rpc.rpc(false)
++	mp8_set_effects_visibility(false)
+ 
+ 
+ 
 @@ -172,7 +536,11 @@ func remove_player_rpc(_network_id: int):
  	if player_instance:
  
@@ -473,7 +482,7 @@ diff --git a/minigames/spine_breaker/scripts/spine_breaker.gd b/minigames/spine_
  
  		player_instance.queue_free()
  		players.erase(_network_id)
-@@ -187,18 +555,175 @@ func set_playing_rpc(_playing: bool):
+@@ -187,18 +555,183 @@ func set_playing_rpc(_playing: bool):
  func _on_countdown_tick(time_left: int):
  	super._on_countdown_tick(time_left)
  
@@ -535,20 +544,28 @@ diff --git a/minigames/spine_breaker/scripts/spine_breaker.gd b/minigames/spine_
 +		#    那条**现成的**重派路。就算受害者被另一台先杀了，这台的引信到点后
 +		#    `break_spine_state.enter()` 会发现目标已死、走 Idle 重派。两条路都自愈。
 +		#
-+		# ⚙ 判据用 `attached_to` 而不是状态机当前状态：`attached_to` 是 `attached_state`
-+		#    在服务器上写的权威事实，且 BreakSpine 期间仍然有效（exit 才清）——
-+		#    正在处决的机器同样不该被重派。
++		# ⚙ 判据同时检查 `attached_to` 与状态机当前状态：`attached_state.exit()`
++		#    在切入 `BreakSpine` / `Thrown` 前就会把 `owner.attached_to` 清成 null，
++		#    只查 `attached_to` 会漏掉处决中与飞行中的机器。
 +		#
 +		# 🩸 **这是同一类坑的第三次**（T45、T47 都是「await 之后没复查世界」）。
 +		#    规矩：**任何 await 之后，动手之前先重新确认对象还是不是你离开时那个样子。**
-+		if d.attached_to != null and is_instance_valid(d.attached_to):
-+			# 带上当前状态：Attached = 差点从活人身上把机器偷走（玩家报的那个）；
-+			# BreakSpine = 差点打断一次正在进行的处决。两种都该拦，但排查价值不同。
-+			var st_name: String = "?"
-+			if d.state_machine != null and d.state_machine.current_state != null:
-+				st_name = String(d.state_machine.current_state.name)
-+			print("[MP8] 碎骨者：选目标跳过 —— %d 号机正骑在 %s 身上，当前状态 %s（T51 拦截）" % [
-+				d.mp8_index, String(d.attached_to.name), st_name
++		var st_name: StringName = &""
++		if d.state_machine != null and d.state_machine.current_state != null:
++			st_name = d.state_machine.current_state.name
++
++		if (d.attached_to != null and is_instance_valid(d.attached_to)) \
++				or st_name in [&"Attached", &"BreakSpine", &"Thrown"]:
++			# Attached = 差点从活人身上把机器偷走；
++			# BreakSpine = 差点打断正在进行的处决；
++			# Thrown = 差点在空中把刚扔出去的机器劫回 Follow。
++			var target_name: String = (
++				String(d.attached_to.name)
++				if d.attached_to != null and is_instance_valid(d.attached_to)
++				else "无"
++			)
++			print("[MP8] 碎骨者：选目标跳过 —— %d 号机不可重派（attached_to=%s，当前状态 %s，T51 拦截）" % [
++				d.mp8_index, target_name, (String(st_name) if st_name != &"" else "?")
 +			])
 +			continue
 +
@@ -656,7 +673,7 @@ diff --git a/minigames/spine_breaker/scripts/spine_breaker.gd b/minigames/spine_
  
  func _on_countdown_expired():
  	super._on_countdown_expired()
-@@ -211,14 +736,19 @@ func _on_countdown_expired():
+@@ -211,14 +744,25 @@ func _on_countdown_expired():
  
  	set_playing_rpc.rpc(true)
  
@@ -670,9 +687,15 @@ diff --git a/minigames/spine_breaker/scripts/spine_breaker.gd b/minigames/spine_
 +		var d = (which if which != null and is_instance_valid(which) else device)
 +		print("[MP8] 碎骨者：%d 号机要新目标（%.1f 秒后出发）" % [d.mp8_index, wait])
 +		d.laugh_rpc.rpc()
++
++	if not is_inside_tree():
++		return
++
++	await get_tree().create_timer(wait).timeout
  
 -	await get_tree().create_timer(3.0).timeout
-+	await get_tree().create_timer(wait).timeout
++	if not is_inside_tree() or finished:
++		return
  
 -	choose_new_target()
 +	# [MP8] 只让**发出请求的那一台**重新出发，别把另一台正在追人的目标也重置了
@@ -680,7 +703,7 @@ diff --git a/minigames/spine_breaker/scripts/spine_breaker.gd b/minigames/spine_
  
  func _on_player_died(_network_id: int):
  
-@@ -226,6 +756,944 @@ func _on_player_died(_network_id: int):
+@@ -226,6 +770,944 @@ func _on_player_died(_network_id: int):
  		active_players.erase(_network_id)
  		dead_players.append(_network_id)
  

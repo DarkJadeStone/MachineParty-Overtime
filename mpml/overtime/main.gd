@@ -9,6 +9,7 @@ const SENTINELS := [
 	"res://modules/multiplayer/network_manager.gd",
 	"res://scripts/scenes/game/game.gd",
 	"res://scenes/lobby/scripts/lobby_scene.gd",
+	"res://modules/minigame/minigame.gd",
 ]
 const MESSAGES := {
 	"LOADER_API": ["Update MachinePartyModLoader; API 2 required.", "请更新加载器，需要 API 2。", "請更新載入器，需要 API 2。"],

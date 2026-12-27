@@ -10,7 +10,36 @@ diff --git a/scenes/lobby/scripts/lobby_scene.gd b/scenes/lobby/scripts/lobby_sc
  }
  
  var loading: bool = true
-@@ -172,7 +172,7 @@ func start_host():
+@@ -153,26 +153,28 @@ func setup_screen_signals():
+ 
+ 
+ 
+-	reconnect_handler.cancel_pressed.connect( func():
++	reconnect_handler.cancel_pressed.connect(_on_reconnect_cancel_pressed)
+ 
+-		NetworkManager.leave_lobby()
+-		NetworkManager.cancel(multiplayer.get_unique_id())
++func _on_reconnect_cancel_pressed():
++	if not reconnect_handler.active or NetworkManager.active_backend == null:
++		return
++	reconnect_handler.set_active(false)
++	NetworkManager.cancel(multiplayer.get_unique_id())
+ 
+-		GlobalOverlay.fade_overlay(Color.BLACK, 0.5)
+-		set_ambience(false)
++	GlobalOverlay.fade_overlay(Color.BLACK, 0.5)
++	set_ambience(false)
+ 
+-		await GlobalOverlay.fade_finished
++	await GlobalOverlay.fade_finished
++	if is_inside_tree():
+ 		GameManager.main_menu_dialog_message = ""
+ 		get_tree().change_scene_to_file("res://scenes/main_menu/main_menu.tscn")
+ 
+-	)
+-
+ func start_host():
+ 
  	hide_scene_roots()
  
  	NetworkManager.on_server_created.connect( func():
@@ -19,7 +48,7 @@ diff --git a/scenes/lobby/scripts/lobby_scene.gd b/scenes/lobby/scripts/lobby_sc
  		player_list_updated_rpc.rpc(player_order_by_seat)
  		fade_loading_screen()
  	)
-@@ -211,6 +211,9 @@ func setup_network_signals():
+@@ -211,6 +213,9 @@ func setup_network_signals():
  	NetworkManager.lobby_joined.connect(_on_lobby_joined)
  	NetworkManager.join_allowed.connect(_on_join_allowed)
  	NetworkManager.join_refused.connect(_on_join_refused)
@@ -29,21 +58,90 @@ diff --git a/scenes/lobby/scripts/lobby_scene.gd b/scenes/lobby/scripts/lobby_sc
  
  func update_player_list():
  
-@@ -413,6 +416,13 @@ func _on_join_allowed(reconnect: bool, game_in_progress: bool, _debug_only: bool
- 			if GameManager.is_using_controller():
- 				reconnect_handler.cancel_button.grab_focus()
+@@ -230,9 +235,14 @@ func fade_loading_screen():
+ 	t.tween_callback( func():
+ 		loading_screen.visible = false
+ 		loading_screen.modulate.a = 1.0
++		if NetworkManager.active_backend == null:
++			return
+ 		if GameManager.is_using_controller():
+ 			get_viewport().gui_release_focus()
+-			lobby_handler.back_button.grab_focus()
++			if reconnect_handler.active:
++				reconnect_handler.cancel_button.grab_focus()
++			else:
++				lobby_handler.back_button.grab_focus()
+ 		else:
+ 			CursorManager.set_cursor_image("point")
+ 			CursorManager.set_mouse_mode(Input.MouseMode.MOUSE_MODE_VISIBLE)
+@@ -304,7 +314,8 @@ func player_joined_lobby_rpc(_network_id: int):
  
+ @rpc("any_peer", "call_local", "reliable")
+ func player_list_updated_rpc(_player_order: Dictionary):
+-
++	if reconnect_handler.active or NetworkManager.active_backend == null:
++		return
+ 	player_order_by_seat = _player_order
+ 	update_player_list()
+ 
+@@ -389,33 +400,39 @@ func _on_lobby_joined(_lobby_id, _permissions, _locked, _response):
+ 			return
+ 		get_tree().change_scene_to_file("res://scenes/main_menu/main_menu.tscn")
+ 
+-func _on_join_allowed(reconnect: bool, game_in_progress: bool, _debug_only: bool):
++func _on_join_allowed(_reconnect: bool, game_in_progress: bool, _debug_only: bool):
++	if NetworkManager.active_backend == null or reconnect_handler.active:
++		return
+ 	update_player_list()
+ 
+ 	if not game_in_progress:
+-
+ 		lobby_handler.set_active(true)
+ 		player_joined_lobby_rpc.rpc_id(1, multiplayer.get_unique_id())
++		return
+ 
+-	else:
+-		if reconnect:
+-
+-			lobby_handler.set_active(false)
+-			fade_loading_screen()
+-			hide_scene_roots()
+-
+-			reconnect_handler.set_active(true)
++	# Both backends already queued this peer before sending join_allowed.
++	# The handshake is complete even if the next briefing is minutes away.
++	lobby_handler.set_active(false)
++	lobby_handler.root.visible = false
++	fade_loading_screen()
++	hide_scene_roots()
++	reconnect_handler.set_active(true)
++	if GameManager.is_using_controller():
++		reconnect_handler.cancel_button.grab_focus()
+ 
+-			NetworkManager.add_player_to_join_queue_rpc.rpc_id(
+-				1, multiplayer.get_unique_id()
+-			)
 +# [MP8] T53：有人被版本挡在门外，告诉房主是为什么、该让对方做什么。
 +func _mp8_on_join_blocked(text: String) -> void :
 +	if lobby_handler != null:
 +		lobby_handler.send_lobby_message(text)
 +	print("[MP8] " + text)
-+
-+
- func _on_join_refused(network_id: int, refuse_reason):
  
- 	NetworkManager.leave_lobby()
-@@ -426,7 +436,9 @@ func _on_join_refused(network_id: int, refuse_reason):
+-			if GameManager.is_using_controller():
+-				reconnect_handler.cancel_button.grab_focus()
+ 
+ func _on_join_refused(network_id: int, refuse_reason):
+-
+-	NetworkManager.leave_lobby()
++	if NetworkManager.active_backend == null or network_id != multiplayer.get_unique_id():
++		return
++	load_timeout_timer.stop()
++	loading = false
++	reconnect_handler.set_active(false)
+ 	NetworkManager.cancel(network_id)
+ 
+ 	GlobalOverlay.fade_overlay(Color.BLACK, 0.5)
+@@ -426,7 +443,9 @@ func _on_join_refused(network_id: int, refuse_reason):
  		NetworkManager.RefuseReason.None:
  			message = tr("LOC_ROOM_UNKNOWN")
  		NetworkManager.RefuseReason.VersionMismatch:

@@ -11,7 +11,7 @@ diff --git a/modules/multiplayer/network_manager.gd b/modules/multiplayer/networ
 +# [MP8] mod 版本号。**发布新版就改这里**，它会被追加进 Globals.game_version，
 +# 直接决定"谁能跟谁联机"（见 _ready() 里那段版本握手）。
 +# 格式随意但要短：主菜单右下角显示的是 `原版号+本标签`，太长会顶出去。
-+const MP8_VERSION_TAG: String = "overtime-1.7"
++const MP8_VERSION_TAG: String = "overtime-1.8"
 +const MP8_TEST_BUILD: bool = false # Only an explicit source test build/editor unlocks gameplay tools.
 +
 +
@@ -38,7 +38,12 @@ diff --git a/modules/multiplayer/network_manager.gd b/modules/multiplayer/networ
  enum NetworkBackendType{
  	Enet, Steam
  }
-@@ -18,7 +45,77 @@ var game_scene: PackedScene
+@@ -15,10 +42,82 @@ var active_backend: MultiplayerBackend
+ var active_backend_type: NetworkBackendType = NetworkBackendType.Enet
+ 
+ var game_scene: PackedScene
++var _mp8_game_load_pending := false
++var _mp8_game_refused_during_load := false
  
  var players: Dictionary
  var players_loaded: Array
@@ -117,7 +122,7 @@ diff --git a/modules/multiplayer/network_manager.gd b/modules/multiplayer/networ
  
  signal backend_ready()
  signal on_server_created()
-@@ -42,14 +139,670 @@ signal player_removed_from_join_queue(network_id)
+@@ -42,14 +141,670 @@ signal player_removed_from_join_queue(network_id)
  
  func _ready() -> void :
  
@@ -790,10 +795,12 @@ diff --git a/modules/multiplayer/network_manager.gd b/modules/multiplayer/networ
  func is_active() -> bool:
  
  	if not multiplayer:
-@@ -81,6 +834,14 @@ func set_game_scene(_game_scene: PackedScene):
+@@ -81,6 +836,16 @@ func set_game_scene(_game_scene: PackedScene):
  
  func create_backend():
  
++	_mp8_game_finish_load()
++	players_loaded.clear()
 +	# [MP8] 换后端 = 上一局的连线状态作废。版本互报的两张账本跟着清，
 +	# 否则残留的 network_id 会让下一局的「有人被挡在门外」判错
 +	# （见 _mp8_on_raw_peer_disconnected）。
@@ -805,7 +812,135 @@ diff --git a/modules/multiplayer/network_manager.gd b/modules/multiplayer/networ
  	if active_backend:
  
  		active_backend.free()
-@@ -269,3 +1030,396 @@ func remove_player_rpc(_network_id: int):
+@@ -130,9 +895,7 @@ func set_active_backend(backend_script):
+ 	active_backend.join_allowed.connect( func(reconnect, game_in_progress, debug_only):
+ 		join_allowed.emit(reconnect, game_in_progress, debug_only)
+ 	)
+-	active_backend.join_refused.connect( func(network_id, refuse_reason):
+-		join_refused.emit(network_id, refuse_reason)
+-	)
++	active_backend.join_refused.connect(_mp8_game_forward_refusal)
+ 
+ 	await get_tree().create_timer(0.1).timeout
+ 
+@@ -167,6 +930,7 @@ func remove_player(network_id: int):
+ 
+ func cancel(network_id: int):
+ 
++	_mp8_game_finish_load()
+ 	if active_backend:
+ 
+ 		active_backend.cancel(network_id)
+@@ -211,16 +975,21 @@ func on_lobbies_fetched(lobbies: Array):
+ 
+ 
+ 
+-@rpc("any_peer", "call_remote", "reliable")
++@rpc("authority", "call_remote", "reliable")
+ func load_game_scene_rpc(is_reconnect: bool = false):
+-	GameManager.reconnect = is_reconnect
+-	get_tree().change_scene_to_packed(game_scene)
++	if _mp8_game_begin_load():
++		GameManager.reconnect = is_reconnect
+ 
+ @rpc("any_peer", "call_remote", "reliable")
+ func add_player_to_join_queue_rpc(_network_id: int):
+ 
+ 	if not multiplayer.is_server():
+ 		return
++	var sender: int = multiplayer.get_remote_sender_id()
++	if sender != 0 and sender != _network_id:
++		return
++	if sender == 0 and _network_id != multiplayer.get_unique_id():
++		return
+ 
+ 	player_added_to_join_queue.emit(_network_id)
+ 
+@@ -229,34 +998,64 @@ func remove_player_from_join_queue_rpc(_network_id: int):
+ 
+ 	if not multiplayer.is_server():
+ 		return
++	var sender: int = multiplayer.get_remote_sender_id()
++	if sender != 0 and sender != _network_id:
++		return
++	if sender == 0 and _network_id != multiplayer.get_unique_id():
++		return
+ 
+ 	player_removed_from_join_queue.emit(_network_id)
+ 
+ @rpc("authority", "reliable")
+ func host_loaded(skip_intro: bool):
+-	Globals.skipping_intro_cutscene = skip_intro
+-	if not multiplayer.is_server():
+-		get_tree().change_scene_to_packed(game_scene)
++	if _mp8_game_begin_load():
++		Globals.skipping_intro_cutscene = skip_intro
+ 
+-@rpc("any_peer", "reliable")
+-func client_loaded(network_id):
+-
+-	if multiplayer.is_server():
+-
+-		players_loaded.append(network_id)
+-		on_client_loaded.emit(network_id)
++func _mp8_game_begin_load() -> bool:
++	if not is_inside_tree() or active_backend == null or game_scene == null:
++		return false
++	if multiplayer.is_server() or _mp8_game_load_pending:
++		return false
++	var current: Node = get_tree().current_scene
++	if current != null and (current.has_method("player_ready_rpc") or (
++			not game_scene.resource_path.is_empty() and current.scene_file_path == game_scene.resource_path)):
++		return false
++	# The old scene leaves immediately. Until Game._ready(), current_scene may
++	# be null and neither scene is guaranteed to be listening for refusals.
++	_mp8_game_load_pending = true
++	if get_tree().change_scene_to_packed(game_scene) != OK:
++		_mp8_game_finish_load()
++		return false
++	return true
+ 
+-		var all_loaded = true
++func _mp8_game_forward_refusal(network_id: int, reason: int) -> void:
++	if _mp8_game_load_pending and reason == RefuseReason.SessionEnded and network_id == multiplayer.get_unique_id():
++		_mp8_game_refused_during_load = true
++		return
++	join_refused.emit(network_id, reason)
+ 
+-		if players_loaded.size() + 1 != active_backend.connected_players.size():
+-			all_loaded = false
+-		else:
+-			for i in players_loaded:
+-				if not active_backend.connected_players.has(i):
+-					all_loaded = false
++func _mp8_game_finish_load() -> bool:
++	var refused := _mp8_game_refused_during_load
++	_mp8_game_refused_during_load = false
++	_mp8_game_load_pending = false
++	return refused
+ 
+-		if all_loaded:
+-			all_players_loaded.emit()
++@rpc("any_peer", "reliable")
++func client_loaded(network_id: int):
++	if not multiplayer.is_server() or active_backend == null:
++		return
++	if multiplayer.get_remote_sender_id() != network_id or not active_backend.connected_players.has(network_id):
++		return
++	if players_loaded.has(network_id):
++		return
++	players_loaded.append(network_id)
++	on_client_loaded.emit(network_id)
++	if active_backend == null or players_loaded.size() + 1 != active_backend.connected_players.size():
++		return
++	for id in players_loaded:
++		if not active_backend.connected_players.has(id):
++			return
++	all_players_loaded.emit()
+ 
+ @rpc("authority", "call_local", "reliable")
+ func remove_player_rpc(_network_id: int):
+@@ -269,3 +1068,396 @@ func remove_player_rpc(_network_id: int):
  		var player_info = active_backend.connected_players[_network_id]
  		active_backend.disconnected_players[_network_id] = player_info
  		active_backend.connected_players.erase(_network_id)

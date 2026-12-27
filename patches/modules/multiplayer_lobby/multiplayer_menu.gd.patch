@@ -243,3 +243,86 @@ diff --git a/modules/multiplayer_lobby/multiplayer_menu.gd b/modules/multiplayer
  	NetworkManager.start_client(debug_lobby_handler.name_entry.text)
  
  	update_player_list()
+@@ -234,14 +360,10 @@ func _on_lobby_back_button_pressed():
+ 	debug_lobby_handler.set_active(true)
+ 
+ func _on_reconnect_cancel_pressed():
+-
++	if not reconnect_handler.active or NetworkManager.active_backend == null:
++		return
+ 	hide_screens()
+-
+-	if multiplayer:
+-
+-		NetworkManager.leave_lobby()
+-		NetworkManager.cancel(multiplayer.get_unique_id())
+-
++	NetworkManager.cancel(multiplayer.get_unique_id())
+ 	debug_lobby_handler.set_active(true)
+ 
+ func _on_lobby_invite_button_pressed():
+@@ -321,39 +443,35 @@ func _on_peer_disconnected(_network_id: int):
+ func _on_subscreen_message_sent(_message: String):
+ 	show_message(_message)
+ 
+-func _on_join_allowed(reconnect: bool, game_in_progress: bool, _debug_only: bool):
++func _on_join_allowed(_reconnect: bool, game_in_progress: bool, _debug_only: bool):
++	if NetworkManager.active_backend == null or reconnect_handler.active:
++		return
+ 
+ 	if not game_in_progress:
+-
+ 		lobby_handler.root.visible = true
+ 		lobby_handler.set_active(true)
+ 		debug_lobby_handler.set_active(false)
+-
+ 		player_joined_lobby_rpc.rpc_id(1, multiplayer.get_unique_id())
+-	else:
+-
+-		if reconnect:
+-
+-			hide_screens()
+-			reconnect_handler.set_active(true)
+-			loading_overlay.visible = false
+-			SoundManager.set_active(false)
+-
+-			NetworkManager.add_player_to_join_queue_rpc.rpc_id(
+-				1, multiplayer.get_unique_id()
+-			)
++		return
+ 
+-			if GameManager.is_using_controller():
+-				reconnect_handler.cancel_button.grab_focus()
++	# Both backends already queued new arrivals and reconnects.
++	hide_screens()
++	lobby_handler.root.visible = false
++	reconnect_handler.set_active(true)
++	loading_overlay.visible = false
++	SoundManager.set_active(false)
++	if GameManager.is_using_controller():
++		reconnect_handler.cancel_button.grab_focus()
+ 
+ func _on_join_refused(network_id: int, _refuse_reason):
++	if NetworkManager.active_backend == null or network_id != multiplayer.get_unique_id():
++		return
+ 	print("_on_join_refused with reason: ", _refuse_reason)
+ 
+-	NetworkManager.leave_lobby()
+ 	NetworkManager.cancel(network_id)
+ 
+ 	loading_overlay.visible = false
+-	lobby_handler.set_active(false)
++	hide_screens()
+ 	debug_lobby_handler.set_active(true)
+ 
+ func _process(_delta: float) -> void :
+@@ -434,7 +552,8 @@ func player_joined_lobby_rpc(_network_id: int):
+ 
+ @rpc("any_peer", "call_local", "reliable")
+ func player_list_updated_rpc(_player_order: Dictionary):
+-
++	if reconnect_handler.active or NetworkManager.active_backend == null:
++		return
+ 	player_order_by_seat = _player_order
+ 	update_player_list()
+ 
