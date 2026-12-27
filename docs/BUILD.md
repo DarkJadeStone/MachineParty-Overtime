@@ -45,16 +45,22 @@ powershell -File tools\build_installer.ps1
 构建从暂存快照编译；检查输入未变化、补丁包已验证后，才原子发布缓存目录。
 现代 MSBuild/Roslyn 模式已开启 `<Deterministic>true</Deterministic>` 与路径映射；若回退至旧版 `csc.exe`，跨机器重编仍不保证逐字节相同。
 公开仓库提供 [Windows 构建工作流](../.github/workflows/build-installer.yml)。涉及安装器的推送会运行两次独立编译并比较输出，随后运行安装器测试。常规推送不提交签名申请。签名另需配置和审批，详见[代码签名政策](../CODE_SIGNING_POLICY.md)。
-正式发行可传入预构建/已签名的安装器目录，直接复用同一份经过签名与时间戳处理的 exe 并重算签名后校验和：
+### 正式构建的来源核对
+
+在干净的公开仓库中检出已审核的完整提交，用该提交的补丁重新生成脚本并完成上方编译。将事先核对的 40 位提交号设置为环境变量 `OVERTIME_SOURCE_COMMIT`。应用补丁的脚本、编译结果和最终载荷会分别与 `patches/SOURCES.json`、`patch_gdc/compiled-sources.json` 及候选清单比对。仅做来源复核时也可以单独使用 `-ExpectedSourceCommit`。
+
+若要发布已签名安装器，请在发布前手动运行签名工作流，提供审核过的 `source_commit` 并选择正式策略。普通推送、PR 和发布事件都不会申请签名。使用已验证的构建产物组装 ZIP，再独立核对候选目录。
 
 ```powershell
-powershell -File tools\build_installer.ps1 -RuntimeDir "<已签名exe目录>" -RequireSigned -ExpectedSignerThumbprint $env:SIGNPATH_SIGNER_THUMBPRINT
-powershell -File tools\test_installer_distribution.ps1 -Directory "<候选目录>" -RequireSigned -ExpectedSignerThumbprint $env:SIGNPATH_SIGNER_THUMBPRINT
+powershell -File tools\build_installer.ps1 -RuntimeDir "<已签名exe目录>" -RequireSigned -ExpectedSignerThumbprint $env:SIGNPATH_SIGNER_THUMBPRINT -ExpectedSourceCommit $env:OVERTIME_SOURCE_COMMIT
+powershell -File tools\test_installer_distribution.ps1 -Directory "<候选目录>" -RequireSigned -ExpectedSignerThumbprint $env:SIGNPATH_SIGNER_THUMBPRINT -ExpectedSourceCommit $env:OVERTIME_SOURCE_COMMIT
 ```
 
 本地编译和指定 `-RuntimeDir` 都会核对两个程序的产品名、原始文件名、程序集名及产品、文件和程序集版本。外部目录中的 `SHA256SUMS.txt` 必须为普通文件，每个程序各有一条匹配记录。
-`-RequireSigned` 要求保留同一份 CI 签名产物中的两个 exe 和签名后的 `SHA256SUMS.txt`，并检查两个程序的 Authenticode 签名均为 `Valid`。校验和用于检查文件配对，签名另行验证。
+`-RequireSigned` 要求保留同一份 CI 签名产物中的两个 exe、签名后的 `SHA256SUMS.txt` 和 `SOURCE_COMMIT.txt`，并检查两个程序的 Authenticode 签名均为 `Valid`。校验和用于检查文件配对，签名另行验证。
 请提前将独立确认的正式签名证书指纹放到本机环境变量 `SIGNPATH_SIGNER_THUMBPRINT`，格式为 40 个十六进制字符。构建和发行复核使用同一预期指纹，可追加 `-ExpectedSignerSubject` 匹配完整主体。不要从待验包中读取预期指纹。证书轮换后须重新确认。
+未指定审核提交的开发包在 `sourceCommit` 中标注 `dirty`、`unverified` 或 `unavailable`。只有来源复核通过时才记录确认的提交号与 `sourceVerified=true`。复用签名程序需要安装器目录及工作流内容一致，两次提交均须在本地可查。
+
 公开的 `BUILDINFO.json` 通过 `allExecutablesSigned` 表示两个签名是否有效，通过 `signerVerified` 表示是否核对了指定签名者。包含本机路径的系统诊断仅在本地详细日志中显示。本地未签名构建标为 `allExecutablesSigned: false`。
 `-ForceRebuild` 跳过本地缓存读取，但不替换已有的有效缓存。
 `-Out` 必须为空目录或匹配本版本的候选目录；遇到无关文件、链接目录或候选哈希不符会拒绝覆盖。

@@ -4,7 +4,7 @@ $repo = Split-Path -Parent $PSScriptRoot
 $work = Join-Path $env:TEMP ('overtime-build-test-' + [guid]::NewGuid().ToString('N'))
 $utf8 = [Text.UTF8Encoding]::new($false)
 foreach ($directory in @('installer','patch/modules/multiplayer','patch_gdc','tools')) { New-Item -ItemType Directory -Path (Join-Path $work $directory) -Force | Out-Null }
-foreach ($file in @('installer/Installer.cs','installer/app.manifest','installer/overtime.ico','installer/OvertimeLauncher.csproj','installer/OvertimeInstall.csproj','installer/OvertimeInstaller.sln','installer/README.md','tools/build_installer.ps1','tools/test_installer_distribution.ps1','patch/modules/multiplayer/network_manager.gd','patch_gdc/network_manager.gdc')) {
+foreach ($file in @('installer/Installer.cs','installer/app.manifest','installer/overtime.ico','installer/OvertimeLauncher.csproj','installer/OvertimeInstall.csproj','installer/OvertimeInstaller.sln','installer/README.md','tools/build_installer.ps1','tools/installer_source.ps1','tools/test_installer_distribution.ps1','patch/modules/multiplayer/network_manager.gd','patch_gdc/network_manager.gdc')) {
     Copy-Item -LiteralPath (Join-Path $repo $file) -Destination (Join-Path $work $file)
 }
 [IO.File]::SetLastWriteTimeUtc((Join-Path $work 'patch_gdc/network_manager.gdc'), [DateTime]::UtcNow.AddSeconds(1))
@@ -133,6 +133,8 @@ $candidate = Join-Path $work 'from-external'
 & $distribution -Directory $candidate
 Expect-Rejection 'distribution-missing-pin' 'requires -ExpectedSignerThumbprint' { & $distribution -Directory $candidate -RequireSigned }
 Expect-Rejection 'distribution-unsigned' 'Authenticode signature required' { & $distribution -Directory $candidate -RequireSigned -ExpectedSignerThumbprint $sentinel }
+if ($fromExt.sourceState -ne 'unavailable' -or $fromExt.sourceVerified) { throw 'A copied directory must not claim a source commit' }
+Expect-Rejection 'distribution-source-unavailable' 'Expected source commit mismatch' { & $distribution -Directory $candidate -ExpectedSourceCommit $sentinel }
 $candidateInfo = Join-Path $candidate 'BUILDINFO.json'
 $savedInfo = [IO.File]::ReadAllText($candidateInfo)
 try {
@@ -174,6 +176,54 @@ try {
 }
 $driftCacheAfter = @(Get-ChildItem -LiteralPath (Join-Path $work 'dist/installer-runtime') -Directory | Select-Object -ExpandProperty Name)
 if (@(Compare-Object $driftCacheBefore $driftCacheAfter).Count) { $failures.Add('Version or identity drift populated the local cache') }
+# R5: use a disposable one-script public checkout with no upstream.
+$fixture = Join-Path $work 'source-fixture'
+New-Item -ItemType Directory -Path $fixture | Out-Null
+foreach ($folder in @('tools','installer','patch','patch_gdc')) {
+    Copy-Item -LiteralPath (Join-Path $work $folder) -Destination (Join-Path $fixture $folder) -Recurse
+}
+$patchDir = Join-Path $fixture 'patches/modules/multiplayer'
+New-Item -ItemType Directory -Path $patchDir -Force | Out-Null
+$delta = Join-Path $patchDir 'network_manager.gd.patch'
+[IO.File]::WriteAllText($delta, 'synthetic patch', $utf8)
+[IO.File]::WriteAllText((Join-Path $fixture 'tools/build.ps1'), '# fixture', $utf8)
+[IO.File]::WriteAllLines((Join-Path $fixture '.gitignore'), [string[]]@('/dist/','/patch/','/patch_gdc/'), $utf8)
+$record = $first.sources[0]
+$indexRow = [ordered]@{path=$record.path;sha256=$record.sha256;patchSha256=(Get-FileHash -LiteralPath $delta).Hash}
+[IO.File]::WriteAllText((Join-Path $fixture 'patches/SOURCES.json'), (ConvertTo-Json -InputObject @($indexRow)), $utf8)
+[IO.File]::WriteAllText((Join-Path $fixture 'patch_gdc/compiled-sources.json'), (ConvertTo-Json -InputObject @($record)), $utf8)
+git -C $fixture init -q
+if ($LASTEXITCODE) { throw 'Cannot create temporary source fixture' }
+git -C $fixture -c core.autocrlf=false add -- .gitignore installer tools patches
+if ($LASTEXITCODE) { throw 'Cannot stage source fixture' }
+git -C $fixture -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm 'Synthetic test fixture'
+if ($LASTEXITCODE) { throw 'Cannot prepare source fixture' }
+$sha = git -C $fixture rev-parse HEAD
+$pack = Join-Path $fixture 'tools/build_installer.ps1'
+$review = Join-Path $fixture 'tools/test_installer_distribution.ps1'
+$verifiedDir = Join-Path $fixture 'dist/verified'
+$devDir = Join-Path $fixture 'dist/dev'
+& $pack -Out $devDir
+$dev = Get-Content -LiteralPath (Join-Path $devDir 'BUILDINFO.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($dev.sourceState -ne 'clean' -or $dev.sourceCommit -ne 'unverified' -or $dev.sourceVerified) { throw 'Unverified local build claimed a source revision' }
+& $pack -Out $verifiedDir -ExpectedSourceCommit $sha
+& $review -Directory $verifiedDir -ExpectedSourceCommit $sha
+Expect-Rejection 'mismatched-commit' 'Expected source commit mismatch' { & $review -Directory $verifiedDir -ExpectedSourceCommit $sentinel }
+Expect-Rejection 'omitted-commit' 'Expected source commit mismatch' { & $review -Directory $verifiedDir }
+$gdc = Join-Path $fixture 'patch_gdc/network_manager.gdc'
+$original = [IO.File]::ReadAllBytes($gdc)
+try {
+    [IO.File]::AppendAllText($gdc, 'different', $utf8)
+    Expect-Rejection 'mismatched-bytecode' 'compiled input differs' { & $review -Directory $verifiedDir -ExpectedSourceCommit $sha }
+} finally { [IO.File]::WriteAllBytes($gdc, $original) }
+[IO.File]::AppendAllText($delta, 'uncommitted change', $utf8)
+Expect-Rejection 'dirty-source' 'clean checkout' { & $review -Directory $verifiedDir -ExpectedSourceCommit $sha }
+$dirty = Join-Path $fixture 'dist/dirty'
+& $pack -Out $dirty
+$dirtyInfo = Get-Content -LiteralPath (Join-Path $dirty 'BUILDINFO.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($dirtyInfo.sourceCommit -ne 'dirty' -or $dirtyInfo.sourceState -ne 'dirty' -or $dirtyInfo.sourceVerified) { throw 'Dirty inputs were labeled with HEAD' }
+Write-Host 'PASS R5 source commit, local bytecode, clean checkout and dirty labeling'
+
 if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
 Write-Host 'PASS F7 and F9: runtime identities, signed mode, plain checksum manifests and distribution metadata'
 

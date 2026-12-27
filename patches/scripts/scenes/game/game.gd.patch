@@ -1,10 +1,12 @@
 diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
 --- a/scripts/scenes/game/game.gd
 +++ b/scripts/scenes/game/game.gd
-@@ -73,6 +73,14 @@ var games_played_count: int = 0
+@@ -73,6 +73,16 @@ var games_played_count: int = 0
  
  
  var players_game_ready: Array[int]
++# Issued by the host, unlike _mp8_load_serial which only cancels local awaits.
++var _mp8_session_load_id: int = 0
 +var _mp8_session_initial_ids: Array[int] = []
 +var _mp8_session_intro_started: bool = false
 +var _mp8_session_singleplayer_delay_pending: bool = false
@@ -16,7 +18,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  var debug_player: int = -1
  
  var trailer_tools_enabled: bool = false
-@@ -86,6 +94,17 @@ signal game_session_ended()
+@@ -86,6 +96,17 @@ signal game_session_ended()
  
  func _ready() -> void :
  
@@ -34,7 +36,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  	Globals.all_minigames_finished = false
  	GameManager.game_in_progress = true
  	GameManager.in_game = true
-@@ -129,6 +148,9 @@ func _ready() -> void :
+@@ -129,6 +150,9 @@ func _ready() -> void :
  
  	if multiplayer.is_server():
  
@@ -44,7 +46,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  		NetworkManager.on_peer_disconnected.connect(_on_peer_disconnected)
  		NetworkManager.on_host_disconnected.connect(_on_host_disconnected)
  
-@@ -149,15 +171,21 @@ func _ready() -> void :
+@@ -149,15 +173,21 @@ func _ready() -> void :
  		players_game_ready.append(1)
  		total_score_by_network_id[1] = 0
  		game_score_by_network_id[1] = 0
@@ -68,7 +70,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  		for player_info in NetworkManager.active_backend.connected_players.values():
  			if player_info["peer_id"] == multiplayer.get_unique_id():
-@@ -174,6 +202,8 @@ func _ready() -> void :
+@@ -174,6 +204,8 @@ func _ready() -> void :
  
  func _process(delta: float) -> void :
  
@@ -77,7 +79,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if trailer_tools_enabled:
  		if Input.is_action_just_pressed("__debug_ui_toggle"):
-@@ -190,11 +220,7 @@ func _process(delta: float) -> void :
+@@ -190,11 +222,7 @@ func _process(delta: float) -> void :
  		return
  
  	if is_game_session_ended:
@@ -90,7 +92,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if can_check_for_connect_requests:
  		connect_request_check_timer += delta
-@@ -204,11 +230,48 @@ func _process(delta: float) -> void :
+@@ -204,11 +232,48 @@ func _process(delta: float) -> void :
  
  func _exit_tree() -> void :
  
@@ -140,7 +142,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  func is_current_game_cutscene() -> bool:
  
  	if Globals.CutsceneGlitchedPickerMinigameIdentifiers.has(Globals.current_minigame_identifier):
-@@ -221,15 +284,24 @@ func is_current_game_cutscene() -> bool:
+@@ -221,15 +286,24 @@ func is_current_game_cutscene() -> bool:
  
  func check_connection_requests():
  
@@ -168,7 +170,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  	player_join_queue.clear()
  
  func register_effects() -> void :
-@@ -292,6 +364,31 @@ func generate_session_playlist():
+@@ -292,6 +366,31 @@ func generate_session_playlist():
  
  	session_minigame_list = minigames_shuffled
  
@@ -200,7 +202,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  func check_player_game_state():
  
-@@ -305,8 +402,36 @@ func check_player_game_state():
+@@ -305,8 +404,36 @@ func check_player_game_state():
  		player_ready_rpc.rpc_id(1, multiplayer.get_unique_id(), GameManager.reconnect)
  
  
@@ -237,7 +239,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	update_playlist_state_rpc.rpc_id(
  		_requestor_network_id, 
-@@ -317,9 +442,14 @@ func request_playlist_state_rpc(_requestor_network_id: int):
+@@ -317,9 +444,14 @@ func request_playlist_state_rpc(_requestor_network_id: int):
  
  
  @rpc("authority", "call_remote", "reliable")
@@ -254,7 +256,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	session_next_minigame_index = next_minigame_index
  	session_next_minigame_identifier = next_minigame_identifier
-@@ -332,20 +462,12 @@ func update_playlist_state_rpc(_minigame_list, next_minigame_index, next_minigam
+@@ -332,20 +464,12 @@ func update_playlist_state_rpc(_minigame_list, next_minigame_index, next_minigam
  @rpc("any_peer", "call_remote", "reliable")
  func request_score_state_rpc(_requestor_network_id: int):
  
@@ -280,7 +282,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  
  @rpc("authority", "call_remote", "reliable")
-@@ -361,9 +483,85 @@ func update_score_state_rpc(_total_score_by_network_id, _game_score_by_network_i
+@@ -361,9 +485,85 @@ func update_score_state_rpc(_total_score_by_network_id, _game_score_by_network_i
  @rpc("any_peer", "call_remote", "reliable")
  func player_ready_rpc(_network_id: int, _reconnect: bool):
  
@@ -346,7 +348,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
 +	var roster: Array[int] = players_game_ready.duplicate()
 +	for peer_id in roster:
 +		if peer_id != multiplayer.get_unique_id():
-+			_host_minigame_loaded_rpc.rpc_id(peer_id, minigame_identifier, roster)
++			_host_minigame_loaded_rpc.rpc_id(peer_id, minigame_identifier, roster, _mp8_session_load_id)
 +
 +func _mp8_session_publish_scores() -> void:
 +	for peer_id in players_game_ready:
@@ -366,7 +368,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if NetworkManager.active_backend.connected_players.has(_network_id):
  		is_debug = NetworkManager.active_backend.connected_players[_network_id].get("debug", false)
-@@ -378,19 +576,24 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
+@@ -378,19 +578,24 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
  				PlayerManager.player_presences[player_network_id].get_path()
  			)
  
@@ -396,7 +398,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	PlayerManager.propagate_player_rpc.rpc(_network_id, presence.get_path())
  
-@@ -415,6 +618,9 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
+@@ -415,6 +620,9 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
  		player_reconnected.emit(_network_id)
  
  	players_game_ready.append(_network_id)
@@ -406,7 +408,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  	player_game_ready.emit(_network_id)
  
  	if is_mid_session:
-@@ -426,21 +632,48 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
+@@ -426,21 +634,49 @@ func player_ready_rpc(_network_id: int, _reconnect: bool):
  			"music_index": MusicManager.current_active_track_index
  		})
  		intermission_manager.cutscene_intro.reset_nametags_rpc.rpc_id(_network_id, PlayerManager.player_presences.keys())
@@ -455,11 +457,12 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if multiplayer.is_server():
  
++		_mp8_session_load_id += 1
 +		can_check_for_connect_requests = false
  		if _total_rounds >= 0:
  			session_current_minigame_round = 1
  			session_current_minigame_max_rounds = _total_rounds
-@@ -448,17 +681,40 @@ func load_minigame(minigame_identifier: Globals.MinigameIdentifier, _is_round: b
+@@ -448,20 +684,44 @@ func load_minigame(minigame_identifier: Globals.MinigameIdentifier, _is_round: b
  		DecalManager.clear_rpc.rpc()
  		PropManager.clear_rpc.rpc()
  
@@ -496,6 +499,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
 +	_mp8_trace("instantiate 完成")
 +
  	minigame = minigame_instance
++	minigame._mp8_load_id = _mp8_session_load_id
 +	minigame._mp8_rpc_targets.assign(players_game_ready)
 +	if multiplayer.is_server():
 +		# Bind before add_child: ready/finished signals can run synchronously there.
@@ -503,8 +507,12 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
 +		_mp8_round_open(int(minigame_identifier))
  
  	minigame.host_loaded.connect(_on_host_minigame_loaded)
- 	minigame.minigame_loaded.connect(_on_minigame_loaded)
-@@ -479,10 +735,161 @@ func load_minigame(minigame_identifier: Globals.MinigameIdentifier, _is_round: b
+-	minigame.minigame_loaded.connect(_on_minigame_loaded)
++	minigame.minigame_loaded.connect(_on_minigame_loaded.bind(_mp8_session_load_id))
+ 	minigame.minigame_ready.connect(_on_minigame_ready)
+ 
+ 	if multiplayer.is_server():
+@@ -479,10 +739,161 @@ func load_minigame(minigame_identifier: Globals.MinigameIdentifier, _is_round: b
  
  	GameManager.minigame_loaded.emit(minigame_identifier)
  	GameManager.current_minigame_identifier = minigame_identifier
@@ -666,7 +674,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  	if is_current_game_cutscene():
  		for key in game_score_by_network_id.keys():
  			game_score_by_network_id[key] = 0
-@@ -490,7 +897,7 @@ func update_scores(more_rounds: bool):
+@@ -490,7 +901,7 @@ func update_scores(more_rounds: bool):
  			round_score_by_network_id[key] = 0
  
  	for k in game_score_by_network_id.keys():
@@ -675,7 +683,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if not more_rounds:
  		for k in game_score_by_network_id.keys():
-@@ -514,6 +921,9 @@ func clear_game_scores():
+@@ -514,6 +925,9 @@ func clear_game_scores():
  @rpc("authority", "call_local", "reliable")
  func clear_minigame_rpc(was_cutscene_minigame: bool):
  
@@ -685,7 +693,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  	MusicManager.filter_controller.begin_shift(MusicManager.filter_controller.effect_low_pass.cutoff_hz, 300, 0)
  
  	if multiplayer.is_server():
-@@ -524,11 +934,15 @@ func clear_minigame_rpc(was_cutscene_minigame: bool):
+@@ -524,11 +938,15 @@ func clear_minigame_rpc(was_cutscene_minigame: bool):
  		if was_cutscene_minigame:
  			MusicManager.start_playing_music_host(true, 3.0, false, 3.0)
  
@@ -705,23 +713,24 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if was_cutscene_minigame:
  
-@@ -553,28 +967,29 @@ func receive_scores_rpc(_total_scores: Dictionary, _game_scores: Dictionary):
+@@ -553,28 +971,29 @@ func receive_scores_rpc(_total_scores: Dictionary, _game_scores: Dictionary):
  	game_score_by_network_id = _game_scores
  
  @rpc("any_peer", "call_remote", "reliable")
 -func _host_minigame_loaded_rpc(minigame_identifer: Globals.MinigameIdentifier):
 -
-+func _host_minigame_loaded_rpc(minigame_identifer: Globals.MinigameIdentifier, roster: Array = []):
++func _host_minigame_loaded_rpc(minigame_identifer: Globals.MinigameIdentifier, roster: Array = [], load_id: int = 0):
 +	if multiplayer.is_server() or multiplayer.get_remote_sender_id() != get_multiplayer_authority():
 +		return
-+	if not roster.is_empty():
-+		if not roster.has(multiplayer.get_unique_id()) or not roster.has(get_multiplayer_authority()):
-+			return
-+		players_game_ready.assign(roster)
++	if load_id <= _mp8_session_load_id or not roster.has(multiplayer.get_unique_id()) or not roster.has(get_multiplayer_authority()):
++		return
++	_mp8_session_load_id = load_id
++	players_game_ready.assign(roster)
  	load_minigame(minigame_identifer, false)
  
  @rpc("any_peer", "call_local", "reliable")
- func _client_minigame_loaded_rpc(network_id: int):
+-func _client_minigame_loaded_rpc(network_id: int):
++func _client_minigame_loaded_rpc(network_id: int, load_id: int = 0):
  
 -	if multiplayer.is_server():
 -
@@ -734,7 +743,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
 +	# Preserve this legacy signal/RPC entry point, including its original sender
 +	# context, but let Minigame own identity validation and the one-time gate.
 +	if multiplayer.is_server() and is_instance_valid(minigame):
-+		minigame.player_loaded(network_id)
++		minigame.player_loaded(network_id, load_id)
  
  @rpc("any_peer", "call_local", "reliable")
  func hide_score_screen_rpc():
@@ -746,7 +755,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  func reset_managed_instances_rpc():
  
  	PropManager.reset()
-@@ -588,12 +1003,26 @@ func _on_debug_specifics_initialized(_minigame_transform: Transform3D):
+@@ -588,12 +1007,26 @@ func _on_debug_specifics_initialized(_minigame_transform: Transform3D):
  	debug_player_handler.pivot.global_transform = _minigame_transform
  	debug_player_handler.debug_player_camera.global_transform = _minigame_transform
  
@@ -774,7 +783,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  		NetworkManager.cancel(multiplayer.get_unique_id())
  
  	MusicManager.stop_playing_music(3.0)
-@@ -604,7 +1033,7 @@ func _on_host_disconnected():
+@@ -604,7 +1037,7 @@ func _on_host_disconnected():
  		if get_viewport():
  			get_viewport().gui_release_focus()
  
@@ -783,7 +792,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if not is_inside_tree():
  		return
-@@ -616,14 +1045,24 @@ func _on_host_disconnected():
+@@ -616,14 +1049,33 @@ func _on_host_disconnected():
  
  func _on_peer_disconnected(_network_id: int):
  
@@ -793,6 +802,15 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  		return
  
 +	var participant: bool = PlayerManager.player_presences.has(_network_id)
++	# The backend remembers only the most recent connection. Move an existing
++	# score claim with a departing waiter before remove_player_rpc erases its
++	# predecessor. No score is awarded or published until actual admission.
++	if not participant and NetworkManager.active_backend != null:
++		var departing: Dictionary = NetworkManager.active_backend.connected_players.get(_network_id, {})
++		var previous_id: int = departing.get("reconnect_id", 0)
++		if previous_id > 0 and previous_id != _network_id and disconnected_scores_by_id.has(previous_id):
++			disconnected_scores_by_id[_network_id] = disconnected_scores_by_id[previous_id]
++			disconnected_scores_by_id.erase(previous_id)
  	NetworkManager.remove_player_rpc.rpc(_network_id)
 -	PlayerManager.remove_player_rpc.rpc(_network_id)
 -
@@ -812,7 +830,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	if player_reconnected_queue.has(_network_id):
  		player_reconnected_queue.erase(_network_id)
-@@ -635,6 +1074,7 @@ func _on_peer_disconnected(_network_id: int):
+@@ -635,6 +1087,7 @@ func _on_peer_disconnected(_network_id: int):
  		total_score_by_network_id.erase(_network_id)
  		round_score_by_network_id.erase(_network_id)
  		game_score_by_network_id.erase(_network_id)
@@ -820,7 +838,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  		player_removal_queue.append(_network_id)
  
-@@ -643,9 +1083,38 @@ func _on_peer_disconnected(_network_id: int):
+@@ -643,9 +1096,38 @@ func _on_peer_disconnected(_network_id: int):
  		)
  		intermission_manager.screen_briefing.update_player_data_rpc.rpc(total_score_by_network_id)
  
@@ -859,7 +877,16 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  func _on_minigame_pick_finished(minigame_index: int):
  	if debug_no_shuffle:
  		minigame_index = 0
-@@ -675,9 +1144,9 @@ func _on_minigame_loaded(_network_id: int):
+@@ -669,15 +1151,17 @@ func _on_minigame_pick_finished(minigame_index: int):
+ 		max(total_rounds, 1)
+ 	)
+ 
+-func _on_minigame_loaded(_network_id: int):
++func _on_minigame_loaded(_network_id: int, load_id: int):
++	if load_id != _mp8_session_load_id:
++		return
+ 
+ 	capture_input = false
  
  	if _network_id == 1:
  		minigame_players_loaded.append(1)
@@ -867,11 +894,11 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
 +		_mp8_session_broadcast_minigame_loaded(GameManager.current_minigame_identifier)
  	else:
 -		_client_minigame_loaded_rpc.rpc(_network_id)
-+		_client_minigame_loaded_rpc.rpc_id(1, _network_id)
++		_client_minigame_loaded_rpc.rpc_id(1, _network_id, load_id)
  
  func _on_minigame_ready(_network_id: int):
  
-@@ -690,15 +1159,24 @@ func _on_minigame_ready(_network_id: int):
+@@ -690,15 +1174,24 @@ func _on_minigame_ready(_network_id: int):
  		)
  
  func _on_host_minigame_loaded():
@@ -899,7 +926,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  func _on_host_overlay_minigame_selected(minigame_identifier: Globals.MinigameIdentifier):
  
-@@ -707,20 +1185,70 @@ func _on_host_overlay_minigame_selected(minigame_identifier: Globals.MinigameIde
+@@ -707,20 +1200,70 @@ func _on_host_overlay_minigame_selected(minigame_identifier: Globals.MinigameIde
  
  	load_minigame(minigame_identifier, false, 1)
  
@@ -972,7 +999,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  	var is_cutscene: bool = false
  	if session_minigame_list.size() > 0:
-@@ -750,19 +1278,16 @@ func _on_player_reconnected(_network_id):
+@@ -750,19 +1293,16 @@ func _on_player_reconnected(_network_id):
  				disconnected_scores_by_id.erase(previous_id)
  				total_score_by_network_id[_network_id] = previous_score
  
@@ -999,7 +1026,7 @@ diff --git a/scripts/scenes/game/game.gd b/scripts/scenes/game/game.gd
  
  func _viewport_size_changed():
  
-@@ -774,3 +1299,755 @@ func _viewport_size_changed():
+@@ -774,3 +1314,755 @@ func _viewport_size_changed():
  	for cr in effect_rects:
  		cr.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
  		cr.set_deferred("size", vp_size)

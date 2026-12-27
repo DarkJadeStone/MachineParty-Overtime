@@ -1,10 +1,11 @@
 diff --git a/modules/minigame/minigame.gd b/modules/minigame/minigame.gd
 --- a/modules/minigame/minigame.gd
 +++ b/modules/minigame/minigame.gd
-@@ -9,6 +9,11 @@ class_name Minigame
+@@ -9,6 +9,12 @@ class_name Minigame
  
  var players_loaded: Array[int]
  var is_all_player_loaded: bool = false
++var _mp8_load_id: int = 0
 +var _mp8_load_gate_released: bool = false
 +var _mp8_rpc_targets: Array[int] = []
 +var _mp8_load_confirmed: Array[int] = []
@@ -13,7 +14,7 @@ diff --git a/modules/minigame/minigame.gd b/modules/minigame/minigame.gd
  var round_number: int = 0
  var total_rounds: int = 0
  
-@@ -36,9 +41,142 @@ signal debug_player_specifics_initialized(transform)
+@@ -36,9 +42,142 @@ signal debug_player_specifics_initialized(transform)
  @warning_ignore("unused_signal")
  signal before_player_marker_show()
  
@@ -157,7 +158,16 @@ diff --git a/modules/minigame/minigame.gd b/modules/minigame/minigame.gd
  
  	GameManager.can_set_cursor = false
  
-@@ -58,13 +196,41 @@ func _ready() -> void :
+@@ -51,20 +190,48 @@ func _ready() -> void :
+ 
+ 	if multiplayer.is_server():
+ 		host_loaded.emit()
+-		player_loaded(1)
++		player_loaded(1, _mp8_load_id)
+ 	else:
+-		player_loaded.rpc_id(1, multiplayer.get_unique_id())
++		player_loaded.rpc_id(1, multiplayer.get_unique_id(), _mp8_load_id)
+ 
  	if NetworkManager.active_backend.self_data.get("debug", false):
  		initialize_debug_specifics()
  
@@ -201,7 +211,7 @@ diff --git a/modules/minigame/minigame.gd b/modules/minigame/minigame.gd
  
  func initialize_debug_specifics():
  	minigame_overlay.visible = false
-@@ -84,16 +250,18 @@ func _on_countdown_started():
+@@ -84,16 +251,18 @@ func _on_countdown_started():
  	SoundManager.play_omni_rpc.rpc("countdown_mechanism2", "SFX", linear_to_db(0.4), 0.6)
  
  func _on_countdown_tick(time_left: int):
@@ -223,10 +233,15 @@ diff --git a/modules/minigame/minigame.gd b/modules/minigame/minigame.gd
  	get_tree().change_scene_to_packed(GameManager.IntermissionScene)
  
  
-@@ -126,8 +294,56 @@ func game_ended():
+@@ -125,9 +294,62 @@ func game_ended():
+ 	get_tree().change_scene_to_packed(GameManager.INTERMISSION_SCENE)
  
  @rpc("any_peer", "call_remote", "reliable")
- func player_loaded(network_id: int):
+-func player_loaded(network_id: int):
++func player_loaded(network_id: int, load_id: int = 0):
++	# A restart may reuse the same node path before the old load completes.
++	if load_id <= 0 or load_id != _mp8_load_id:
++		return
 +	if not multiplayer.is_server():
 +		return
 +	var sender: int = multiplayer.get_remote_sender_id()
@@ -242,7 +257,7 @@ diff --git a/modules/minigame/minigame.gd b/modules/minigame/minigame.gd
 +		if network_id != multiplayer.get_unique_id():
 +			# Let already-loaded clients address the new scene only after the
 +			# host receives its authentic ready report, before starting play.
-+			_mp8_load_peers_rpc.rpc(_mp8_load_confirmed)
++			_mp8_load_peers_rpc.rpc(_mp8_load_confirmed, _mp8_load_id)
 +			for sync in _mp8_load_syncs:
 +				sync.update_visibility(network_id)
 +	if not PlayerManager.player_presences.has(network_id):
@@ -256,7 +271,9 @@ diff --git a/modules/minigame/minigame.gd b/modules/minigame/minigame.gd
 -		if players_loaded.size() == PlayerManager.player_presences.size():
 -			all_players_loaded()
 +@rpc("authority", "call_remote", "reliable")
-+func _mp8_load_peers_rpc(loaded: Array) -> void:
++func _mp8_load_peers_rpc(loaded: Array, load_id: int) -> void:
++	if load_id <= 0 or load_id != _mp8_load_id:
++		return
 +	if multiplayer.is_server() or multiplayer.get_remote_sender_id() != 1:
 +		return
 +	_mp8_load_confirmed.assign(loaded)

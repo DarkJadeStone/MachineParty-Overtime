@@ -881,8 +881,48 @@ static class Core
         rec.PatchedLength = at;
     }
 
-    static int PatchPck(FileStream fs, SortedDictionary<string, byte[]> patches, RestoreData rec)
+    // A journal exists only while InstallOpen holds the same exclusive handle.
+    // Never reconstruct it from a persisted record: a later uninstall must also
+    // prove ownership of all appended data, including bytes from other mods.
+    sealed class CurrentWrite
     {
+        public readonly FileStream Stream;
+        public readonly RestoreData Record;
+        public long AppendLimit;
+        public readonly SortedDictionary<long, byte[]> Fields = new SortedDictionary<long, byte[]>();
+
+        public CurrentWrite(FileStream stream, RestoreData record)
+        {
+            Stream = stream;
+            Record = record;
+            AppendLimit = record.OrigLength;
+        }
+
+        public void Rollback()
+        {
+            if (String.IsNullOrEmpty(Record.BaseSha) || Stream.Length < Record.OrigLength ||
+                Stream.Length > AppendLimit || AppendLimit > Record.PatchedLength)
+                throw new InvalidDataException("PCK outside the current write range");
+
+            // The failed append can be corrupt. Prove the entire original file
+            // using only the exact index locations this writer attempted.
+            VerifyOriginalBytes(Stream, Record, Fields);
+            foreach (var field in Fields)
+            {
+                Stream.Position = field.Key;
+                Stream.Write(field.Value, 0, field.Value.Length);
+            }
+            Stream.SetLength(Record.OrigLength);
+            Stream.Flush(true);
+            if (Sha256(Stream) != Record.BaseSha)
+                throw new IOException("Rollback verification failed");
+        }
+    }
+
+    static int PatchPck(CurrentWrite write, SortedDictionary<string, byte[]> patches)
+    {
+        FileStream fs = write.Stream;
+        RestoreData rec = write.Record;
         if (fs.Length != rec.OrigLength) throw new IOException("PCK changed after preflight");
         var idx = ReadIndex(fs);
         foreach (var kv in rec.Orig)
@@ -895,10 +935,16 @@ static class Core
         foreach (var kv in patches)      // SortedDictionary：顺序确定，产物可复现
         {
             byte[] data = kv.Value;
-            fs.Position = fs.Length;
+            if (fs.Length != write.AppendLimit) throw new IOException("Unexpected append position");
+            fs.Position = write.AppendLimit;
+            write.AppendLimit = checked(write.AppendLimit + data.Length);
             bw.Write(data);
             var made = rec.Made[kv.Key];
-            fs.Position = idx.Entries[kv.Key].FieldPos;
+            long field = idx.Entries[kv.Key].FieldPos;
+            if (field < idx.IndexStart || field > rec.OrigLength - 32 || field > idx.IndexEnd - 32)
+                throw new InvalidDataException("Index field outside the original index");
+            write.Fields.Add(field, IndexFields(rec.Orig[kv.Key]));
+            fs.Position = field;
             bw.Write(made.Offset);
             bw.Write(made.Size);
             bw.Write(made.Md5);
@@ -1033,7 +1079,12 @@ static class Core
             at += range.Value;
         }
 
-        // Verify the prospective original, overlaying only the validated index fields.
+        return VerifyOriginalBytes(fs, d, fields);
+    }
+
+    // Verify the prospective original, overlaying only the validated index fields.
+    static string VerifyOriginalBytes(FileStream fs, RestoreData d, SortedDictionary<long, byte[]> fields)
+    {
         long priorEnd = -1;
         foreach (var field in fields)
         { if (field.Value.Length != 32 || field.Key < priorEnd) throw new InvalidDataException("Overlapping restore fields"); priorEnd = field.Key + 32; }
@@ -1294,6 +1345,7 @@ static class Core
         PreparePatch(live, patches, rec);
         // 先落盘并刷新恢复依据，再改 PCK；v2 记录可验证并恢复部分追加/索引写入。
         string fingerprint = WriteRestore(res, rec);
+        var write = new CurrentWrite(live, rec);
         var sw = Stopwatch.StartNew();
         int n;
         try
@@ -1301,7 +1353,7 @@ static class Core
             using (var record = File.OpenRead(res))
             {
                 if (Sha256(record) != fingerprint) throw new IOException("Restore record changed before writing");
-                n = PatchPck(live, patches, rec);
+                n = PatchPck(write, patches);
                 say(L.T("[4/4] 写入自检…", "[4/4] Verifying what was written..."));
                 VerifyPatched(live, patches, rec);
             }
@@ -1311,7 +1363,7 @@ static class Core
             string recovery;
             try
             {
-                ApplyRestore(live, rec);
+                write.Rollback();
                 if (Sha256(res) != fingerprint) throw new IOException("Restore record changed during rollback");
                 string evidence = res + ".failed-" + Guid.NewGuid().ToString("N");
                 File.Move(res, evidence);

@@ -3,9 +3,11 @@ param(
     [string]$MpmlDirectory = '',
     [switch]$RequireSigned,
     [string]$ExpectedSignerSubject = '',
-    [string]$ExpectedSignerThumbprint = ''
+    [string]$ExpectedSignerThumbprint = '',
+    [string]$ExpectedSourceCommit = ''
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'installer_source.ps1')
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 if (($ExpectedSignerSubject -or $ExpectedSignerThumbprint) -and -not $RequireSigned) {
@@ -66,6 +68,12 @@ if ($info.allExecutablesSigned -isnot [bool] -or $info.allExecutablesSigned -ne 
 if ($info.signerVerified -and -not $RequireSigned) {
     throw 'Recheck the claimed signer with -RequireSigned and -ExpectedSignerThumbprint from a trusted source.'
 }
+if ($RequireSigned -or $ExpectedSourceCommit -or $info.sourceVerified) {
+    if (!$ExpectedSourceCommit -or $info.sourceVerified -isnot [bool] -or !$info.sourceVerified -or
+        $info.sourceState -cne 'clean' -or $info.sourceCommit -ne $ExpectedSourceCommit) { throw 'Expected source commit mismatch or missing -ExpectedSourceCommit.' }
+    if (($RequireSigned -or $info.compilerMode -eq 'external-runtime') -and !$info.runtimeSourceCommit) { throw 'Missing runtime source commit.' }
+    Assert-InstallerSource (Split-Path -Parent $PSScriptRoot) $ExpectedSourceCommit @($info.sources) $info.runtimeSourceCommit
+}
 if (@($info.artifacts).Count -ne 3 -or @($info.artifacts.name | Select-Object -Unique).Count -ne 3) { throw 'Artifact list must contain the three distinct build artifacts' }
 $checksums = @(Get-Content -LiteralPath (Join-Path $directoryPath 'SHA256SUMS.txt') -Encoding UTF8)
 if ($checksums.Count -ne 3) { throw 'Checksum file has wrong number of entries' }
@@ -85,9 +93,17 @@ try {
     if (($manifest -split "`n") -notcontains "mod_tag`t$($info.modTag)") { throw 'Payload and build information versions differ' }
     $fileRows = @($manifest -split "`n" | Where-Object { $_.StartsWith("file`t") })
     if ($fileRows.Count -ne $info.scriptCount -or $payload.Entries.Count -ne $fileRows.Count + 1) { throw 'Payload entry count mismatch' }
+    $compiledByTarget = @{}
+    foreach ($source in $info.sources) {
+        if ($source.path -cnotmatch '^patch/(.+)\.gd$') { throw 'Invalid source manifest path' }
+        $compiledByTarget[('res://' + $Matches[1] + '.gdc')] = $source.bytecodeSha256
+    }
+    if ($compiledByTarget.Count -ne $fileRows.Count) { throw 'Source manifest count mismatch' }
     foreach ($row in $fileRows) {
         $fields = $row -split "`t"
         if ($fields.Count -ne 5) { throw 'Invalid file row' }
+        if ($compiledByTarget[$fields[1]] -ne $fields[4]) { throw "Bytecode source mismatch: $($fields[1])" }
+        $compiledByTarget.Remove($fields[1])
         $entry = $payload.GetEntry($fields[2])
         if (-not $entry -or $entry.Length -ne [long]$fields[3]) { throw "Entry missing/wrong size: $($fields[2])" }
         $stream = $entry.Open()

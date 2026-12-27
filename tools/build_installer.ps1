@@ -9,9 +9,11 @@ param(
     [string]$RuntimeDir = '',
     [switch]$RequireSigned,
     [string]$ExpectedSignerSubject = '',
-    [string]$ExpectedSignerThumbprint = ''
+    [string]$ExpectedSignerThumbprint = '',
+    [string]$ExpectedSourceCommit = ''
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'installer_source.ps1')
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -117,6 +119,8 @@ function Get-AuthenticodeRecord([string]$Path) {
     return $rec
 }
 
+$checkout = Get-InstallerCheckout $root
+$runtimeCommit = ''
 $sourceBytes = [IO.File]::ReadAllBytes($sourcePath)
 $code = $utf8.GetString($sourceBytes).TrimStart([char]0xFEFF)
 $networkSource = [IO.File]::ReadAllText((Join-Path $patchRoot 'modules/multiplayer/network_manager.gd'))
@@ -392,6 +396,17 @@ try {
         }
     }
 
+    if ($RequireSigned -or $ExpectedSourceCommit) {
+        if ($useExternalRuntime) {
+            $runtimeFile = Join-Path $extDir 'SOURCE_COMMIT.txt'
+            if (-not (Test-Path -LiteralPath $runtimeFile -PathType Leaf) -or (Get-Item -LiteralPath $runtimeFile -Force).LinkType) { throw 'Expected CI SOURCE_COMMIT.txt for the external runtime.' }
+            $runtimeBytes = [IO.File]::ReadAllBytes($runtimeFile)
+            $runtimeRecords.Add([pscustomobject]@{path=$runtimeFile;name='SOURCE_COMMIT.txt';sha256=(Hash-Bytes $runtimeBytes)})
+            $runtimeCommit = $utf8.GetString($runtimeBytes).Trim()
+            if (!$runtimeCommit) { throw 'Missing runtime source commit.' }
+        }
+        Assert-InstallerSource $root $ExpectedSourceCommit $sourceRecords.ToArray() $runtimeCommit
+    }
     Write-Host '[3/5] Verify payload through the actual installer entry point'
     $cliBin = Join-Path $stage 'overtime_install.exe'
     $verifyOutput = & $cliBin --verify-package 2>&1
@@ -419,13 +434,8 @@ try {
         $artifactRecords += [ordered]@{name=$name;sha256=$hash}
         $checksumLines += "$hash  $name"
     }
-    $sourceCommit = 'unavailable'
-    if (Get-Command git -ErrorAction SilentlyContinue) {
-        try {
-            $gitResult = & git -C $root rev-parse HEAD 2>$null
-            if ($LASTEXITCODE -eq 0) { $sourceCommit = [string]$gitResult }
-        } catch { $sourceCommit = 'unavailable' }
-    }
+    $finalCheckout = Get-InstallerCheckout $root
+    if ($checkout.state -ne $finalCheckout.state -or $checkout.head -ne $finalCheckout.head) { throw 'Source checkout changed during assembly.' }
     $signingNote = if ($RequireSigned) {
         'Both Authenticode signatures are valid and match the expected signing certificate.'
     } elseif ($allSigned) {
@@ -438,7 +448,11 @@ try {
         modTag = $modTag
         installerVersion = $runtimeVersion
         gameVersion = $gameVersion
-        sourceCommit = $sourceCommit
+        # HEAD alone does not cover ignored reconstructed scripts or bytecode.
+        sourceCommit = if ($ExpectedSourceCommit) { $checkout.head } elseif ($checkout.state -eq 'clean') { 'unverified' } else { $checkout.state }
+        sourceState = $checkout.state
+        sourceVerified = [bool]$ExpectedSourceCommit
+        runtimeSourceCommit = $runtimeCommit
         compilerMode = $compilerMode
         runtimeKey = $runtimeKey
         allExecutablesSigned = $allSigned

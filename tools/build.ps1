@@ -68,6 +68,8 @@ Write-Host "[2/4] 编译 $($sources.Count) 个脚本 -> .gdc"
 New-Item -ItemType Directory -Force $out | Out-Null
 Get-ChildItem $out -Filter "*.gdc" -ErrorAction SilentlyContinue | Remove-Item -Force
 
+$sourceDigests = @{}
+foreach ($s in $sources) { $sourceDigests[$s.FullName] = (Get-FileHash -LiteralPath $s.FullName -Algorithm SHA256).Hash }
 $cargs = @("--headless")
 foreach ($s in $sources) { $cargs += "--compile=`"$($s.FullName)`"" }
 $cargs += @("--bytecode=4.5.2", "--output=`"$out`"")
@@ -88,6 +90,15 @@ if ($missing.Count -gt 0 -or $compilerProcess.ExitCode -ne 0) {
         Where-Object { $_ -match "rror|ailed" } | Select-Object -First 20
     throw "编译失败"
 }
+
+# Bind each successful compilation to the exact source bytes consumed.
+$compiledInputs = foreach ($s in $sources) {
+    $hash = (Get-FileHash -LiteralPath $s.FullName -Algorithm SHA256).Hash
+    if ($hash -ne $sourceDigests[$s.FullName]) { throw "Script changed during compilation: $($s.Name)" }
+    $gdc = Join-Path $out ($s.BaseName + '.gdc')
+    [ordered]@{path='patch/'+$s.FullName.Substring($p.Length+1).Replace('\','/');sha256=$hash;bytecodeSha256=(Get-FileHash -LiteralPath $gdc -Algorithm SHA256).Hash}
+}
+[IO.File]::WriteAllText((Join-Path $out 'compiled-sources.json'),(ConvertTo-Json -InputObject @($compiledInputs) -Depth 4),[Text.UTF8Encoding]::new($false))
 
 if ($CompileOnly) {
     Write-Host "[3/4] 跳过打包（-CompileOnly）"

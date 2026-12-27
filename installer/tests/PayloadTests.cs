@@ -100,6 +100,43 @@ static class PayloadTests
         }
         return dir;
     }
+    static void CheckCurrentWriteRecovery(string fault, bool shouldRestore)
+    {
+        Zip(ValidManifest(), null);
+        string dir = MakeVanillaFixture(), pck = Path.Combine(dir, Core.PckName);
+        string baseline = Core.Sha256(pck);
+        bool reached = false, failed = false;
+        byte[] observed = null;
+        var install = typeof(Core).GetMethod("InstallOpen", BindingFlags.Static | BindingFlags.NonPublic);
+        using (var fs = new FileStream(pck, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            long original = fs.Length;
+            long field = Core.ReadIndex(fs).Entries["scripts/test.gdc"].FieldPos;
+            Action<string> report = delegate(string message) {
+                if (!message.StartsWith("[4/4]")) return;
+                reached = true;
+                if (fault == "short") fs.SetLength(original + 3);
+                else {
+                    fs.Position = fault == "baseline" ? 128 : fault == "overrun" ? fs.Length :
+                                  fault == "index" ? field + 16 : original;
+                    fs.WriteByte(0xFE);
+                }
+                fs.Flush();
+                fs.Position = 0;
+                using (var reader = new BinaryReader(fs, Encoding.UTF8, true)) observed = reader.ReadBytes((int)fs.Length);
+                if (fault == "baseline") throw new IOException("unrelated data changed");
+            };
+            try { install.Invoke(null, new object[] { dir, fs, Load(), true, report }); }
+            catch (TargetInvocationException ex) { failed = ex.InnerException is IOException; }
+        }
+        Check(reached && failed, "write verification did not fail for " + fault);
+        if (shouldRestore) {
+            Check(Core.Sha256(pck) == baseline, "rollback did not restore original for " + fault);
+            Check(Directory.GetFiles(dir, Core.ResName + ".failed-*").Length == 1, "missing failure record");
+        } else {
+            Check(Core.Sha256(pck) == Hash(observed) && File.Exists(Path.Combine(dir, Core.ResName)), "unknown bytes or record modified for " + fault);
+        }
+    }
     static void ExpectRecoveryRefusal(string dir, string label)
     {
         string pck = Path.Combine(dir, Core.PckName), res = Core.FindRes(dir);
@@ -187,6 +224,11 @@ static class PayloadTests
             }
             L.Zh = false;
         });
+        Test("R4 current write recovers a damaged append", delegate { CheckCurrentWriteRecovery("append", true); });
+        Test("R4 current write recovers a short append", delegate { CheckCurrentWriteRecovery("short", true); });
+        Test("R4 current write recovers a damaged index field", delegate { CheckCurrentWriteRecovery("index", true); });
+        Test("R4 current write preserves a changed baseline", delegate { CheckCurrentWriteRecovery("baseline", false); });
+        Test("R4 current write preserves bytes beyond its append", delegate { CheckCurrentWriteRecovery("overrun", false); });
         Test("post-write failure restores baseline and keeps evidence", delegate {
             Zip(ValidManifest(), null); string dir = MakeVanillaFixture(); string pck = Path.Combine(dir, Core.PckName), hash = Core.Sha256(pck);
             bool failed = false; try { Core.Install(dir, true, delegate(string s) { if (s.StartsWith("[4/4]")) throw new IOException("injected post-write failure"); }); } catch { failed = true; }

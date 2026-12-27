@@ -5,24 +5,32 @@ on:
     paths:
       - 'installer/**'
       - 'tools/test_installer_payload.ps1'
+      - 'tools/installer_source.ps1'
+      - 'tools/build_installer.ps1'
+      - 'tools/test_installer_distribution.ps1'
       - '.github/workflows/build-installer.yml'
   pull_request:
     paths:
       - 'installer/**'
       - 'tools/test_installer_payload.ps1'
+      - 'tools/installer_source.ps1'
+      - 'tools/build_installer.ps1'
+      - 'tools/test_installer_distribution.ps1'
       - '.github/workflows/build-installer.yml'
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       submit_to_signpath:
         description: 'Submit built executables to SignPath Foundation for Authenticode signing'
         type: boolean
         default: false
+      source_commit:
+        description: 'Full reviewed commit SHA (required only when requesting a signature)'
+        type: string
+        required: false
       signing_policy_slug:
         description: 'SignPath signing policy slug'
         type: choice
-        default: 'release-signing'
+        default: 'test-signing'
         options:
           - 'release-signing'
           - 'test-signing'
@@ -124,11 +132,11 @@ jobs:
     name: Code Sign via SignPath Foundation
     needs: build-and-test
     if: >-
-      (github.event_name == 'release') ||
-      (github.event_name == 'workflow_dispatch' && inputs.submit_to_signpath == true)
+      github.event_name == 'workflow_dispatch' && inputs.submit_to_signpath == true
     runs-on: windows-latest
     env:
-      SIGNING_POLICY: ${{ github.event_name == 'workflow_dispatch' && inputs.signing_policy_slug || 'release-signing' }}
+      SIGNING_POLICY: ${{ inputs.signing_policy_slug }}
+      REVIEWED_COMMIT: ${{ inputs.source_commit }}
     steps:
       - name: Check SignPath credentials and trusted certificate configuration
         id: signing_config
@@ -139,6 +147,13 @@ jobs:
           SIGNPATH_SIGNER_THUMBPRINT: ${{ vars.SIGNPATH_SIGNER_THUMBPRINT }}
           SIGNPATH_TEST_SIGNER_THUMBPRINT: ${{ vars.SIGNPATH_TEST_SIGNER_THUMBPRINT }}
         run: |
+          if ($env:REVIEWED_COMMIT -notmatch '\A[0-9a-f]{40}\z' -or $env:REVIEWED_COMMIT -ne $env:GITHUB_SHA) {
+            throw 'Select the exact reviewed source commit before requesting signing.'
+          }
+          if ($env:SIGNING_POLICY -ceq 'release-signing' -and $env:GITHUB_REF -cne 'refs/heads/main' -and
+              $env:GITHUB_REF -cnotmatch '\Arefs/tags/v[0-9]+\.[0-9]+(?:\.[0-9]+)?\z') {
+            throw 'Production signing requires reviewed main or a version tag.'
+          }
           # A missing test pin must never fall back to the production certificate.
           $key = switch -CaseSensitive ($env:SIGNING_POLICY) {
             'release-signing' { 'SIGNPATH_SIGNER_THUMBPRINT' }
@@ -206,6 +221,7 @@ jobs:
             $sums += "$hash  $name"
             Write-Host "Verified signed ${name}: $hash | Subject=$($sig.SignerCertificate.Subject)"
           }
+          [IO.File]::WriteAllText((Join-Path $verifiedDir 'SOURCE_COMMIT.txt'), $env:GITHUB_SHA, [Text.UTF8Encoding]::new($false))
           [IO.File]::WriteAllText((Join-Path $verifiedDir 'SHA256SUMS.txt'), ($sums -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
 
       - name: Upload signed installer runtime
@@ -216,5 +232,6 @@ jobs:
             dist-ci/verified/overtime_launcher.exe
             dist-ci/verified/overtime_install.exe
             dist-ci/verified/SHA256SUMS.txt
+            dist-ci/verified/SOURCE_COMMIT.txt
           if-no-files-found: error
           retention-days: 90

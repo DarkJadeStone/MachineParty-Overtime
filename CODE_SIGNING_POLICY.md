@@ -21,6 +21,8 @@ The release and test workflows use separate, independently confirmed certificate
 
 All signed binaries are built exclusively on GitHub-hosted `windows-latest` runners via `.github/workflows/build-installer.yml` directly from commits in this public repository (`DarkJadeStone/MachineParty-Overtime`), with deterministic MSBuild compilation (`<Deterministic>true</Deterministic>`) and automated payload/GUI test execution before signing submission.
 
+Signing is a manual pre-release step. A maintainer selects the reviewed commit and explicitly requests signing. The default policy is for testing. Production signing requires `main` or a version tag. Pushes, pull requests and publication events do not request signatures. Verify both executables and the CI source receipt before assembling the final downloads.
+
 ## Team Roles and Responsibilities
 
 - **Project Owner / Maintainer / Approver:** [@DarkJadeStone](https://github.com/DarkJadeStone)
@@ -45,6 +47,8 @@ Users can inspect the Authenticode signature in Windows File Properties (**Digit
 ## 中文说明
 
 1.7 安装器和当前开发构建均未签名。项目计划申请 [SignPath Foundation 开源签名计划](https://signpath.org/terms.html)。获批后仅对符合本政策的安装器申请签名。
+
+正式签名在发布前由维护者手动申请，并核对审核过的完整提交号。默认策略为测试，正式策略仅接受主分支或版本标签。推送、PR 和发布事件均不会自动申请签名。
 
 正式和测试策略分别使用经独立确认的签名证书指纹。证书轮换时须重新确认。正式打包和复核要求两个程序的签名有效且指纹与正式证书一致。查看 `BUILDINFO.json` 时需分别核对签名状态 `allExecutablesSigned` 与签名者核验结果 `signerVerified`。
 
